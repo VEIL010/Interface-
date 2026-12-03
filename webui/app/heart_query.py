@@ -230,3 +230,110 @@ def present(form: dict[str, str], values: dict, top_k: int, found: dict) -> dict
             for hit in found["hits"]
         ],
     }
+
+# CYPERCARE_CKKS_INTEGRATION_V2: local trusted Python backend is the CKKS key-holding client.
+_cypercare_original_enabled = enabled
+_cypercare_original_parse = parse
+_cypercare_original_search = search
+_cypercare_original_present = present
+
+
+def default_scheme() -> str:
+    # Preserve existing plaintext workflow if its API is explicitly configured.
+    if api_url():
+        return "plaintext"
+    from . import ckks_bridge
+    return "ckks-hec3" if ckks_bridge.readiness()[0] else "plaintext"
+
+
+def enabled() -> bool:
+    # Keep original plaintext availability, and enable the 13-field UI for
+    # a valid local CKKS session even when the plaintext API is not configured.
+    if _cypercare_original_enabled():
+        return True
+    from . import ckks_bridge
+    return ckks_bridge.readiness()[0]
+
+
+def parse(data: dict):
+    form, values, top_k, errors = _cypercare_original_parse(data)
+    scheme = str(data.get("scheme") or default_scheme()).strip()
+    if scheme not in ("plaintext", "ckks-hec3"):
+        errors["scheme"] = "검색 방식을 선택하세요."
+    form["scheme"] = scheme
+    return form, values, top_k, errors
+
+
+def search(vector: list[float], top_k: int, scheme: str = "plaintext") -> dict:
+    if scheme == "plaintext":
+        return _cypercare_original_search(vector, top_k)
+    if scheme != "ckks-hec3":
+        raise SearchUnavailable("지원하지 않는 검색 방식입니다.")
+    from . import ckks_bridge
+    try:
+        result = ckks_bridge.search(vector, top_k)
+    except ckks_bridge.BridgeError as exc:
+        # Explicit CKKS failure: NEVER silently fall back to plaintext.
+        raise SearchUnavailable(str(exc)) from exc
+    return {
+        **result, "dataset": "Heart CKKS session", "server_ms": None,
+        "round_trip_ms": result["elapsed_ms"],
+        "request_bytes": None, "response_bytes": None,
+    }
+
+
+def present(form, values, top_k, found):
+    result = _cypercare_original_present(form, values, top_k, found)
+    result["scheme"] = "ckks-hec3" if found.get("encrypted") else "plaintext"
+    return result
+
+
+if "with_pipeline" in globals():
+    _cypercare_original_with_pipeline = with_pipeline
+
+    def with_pipeline(result, vector, found, preprocess_ms):
+        if not found.get("encrypted"):
+            return _cypercare_original_with_pipeline(result, vector, found, preprocess_ms)
+        # The local bridge measures the WHOLE Go subprocess. It does NOT
+        # separately measure server-side HE, encryption, network or decryption.
+        cli_ms = float(found["elapsed_ms"])
+        stage_details = {
+            "preprocess": "13개 의료 속성 → 저장된 Heart 전처리기 → 32D L2 정규화",
+            "encrypt": "로컬 Go Client: CKKS 질의 암호화 · 별도 시간 미측정",
+            "expand": "CKKS 평가 서버: 암호문 확장 · 별도 시간 미측정",
+            "match": "CKKS 평가 서버: HE-Cossim · 별도 시간 미측정",
+            "decrypt": "로컬 Go Client: 점수 복호화 · 별도 시간 미측정",
+            "topk": "로컬 Go Client: Top-K 정렬 · 별도 시간 미측정",
+        }
+        stages = []
+        for key, actor, label, _detail in STAGES:
+            ms = preprocess_ms if key == "preprocess" else None
+            stages.append({
+                "key": key, "actor": actor, "actor_label": ACTOR_LABEL[actor],
+                "label": label, "detail": stage_details[key], "status": "done",
+                "status_label": STATUS_LABEL["done"], "ms": ms,
+                "ms_text": f"{ms:.2f} ms" if ms is not None else None,
+            })
+        stages.append({
+            "key": "ckks_cli_total", "actor": "client", "actor_label": "로컬 Go Client",
+            "label": "CKKS 전체 실행", "detail": "질의 암호화·HTTP 왕복·HE 계산·복호화·Top-K 포함",
+            "status": "done", "status_label": STATUS_LABEL["done"],
+            "ms": cli_ms, "ms_text": f"{cli_ms:.2f} ms",
+        })
+        total = preprocess_ms + cli_ms
+        return {
+            **result, "method": "he_c3", "method_label": "CKKS · HE-Cossim",
+            "all_connected": True,
+            "backend": {"mode": "ckks-local-cli", "encrypted": True,
+                "label": "CKKS Client/Server (로컬)", "note": "실제 CKKS 검색; 개별 단계 시간은 미측정"},
+            "dataset": {"name": "Heart CKKS session", "records": found["searched"]},
+            "query": {**result["query"], "vector": vector,
+                      "vector_text": [f"{x:.3f}" for x in vector], "dim": len(vector)},
+            "pipeline": stages,
+            "timing": {"total_ms": total, "total_text": f"{total:.2f} ms",
+                       "server_measured": False, "round_trip_ms": cli_ms,
+                       "round_trip_text": f"{cli_ms:.2f} ms",
+                       "end_to_end_ms": total, "end_to_end_text": f"{total:.2f} ms",
+                       "time_kind": "local_cli_wall_time"},
+            "transfer": None,
+        }

@@ -6,6 +6,7 @@
 <title>{{ meta.service.name }} {{ meta.service.subtitle }} · 시안 {{ draft.letter }}</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="{{ asset('drafts/' ~ draft.key ~ '/style.css') }}">
+<link rel="stylesheet" href="{{ asset('shared/ckks-mode.css') }}">
 </head>
 <body>
 {#
@@ -24,7 +25,7 @@
 
     <ul class="chips" aria-label="연결 상태">
       {% if heart_search %}
-      <li class="chip chip--open">평문 기준 검색 · 암호화 미연결</li>
+      <li class="chip chip--open">평문 / CKKS 검색 선택 가능 · 로컬 연구용</li>
       {% elif heart_fields %}
       <li class="chip chip--open">검색 API 연결 대기</li>
       {% elif meta.backend.encrypted %}
@@ -116,6 +117,7 @@
       {% endif %}
 
       <div class="form__run">
+        {% if heart_search %}{% include "shared/_ckks_scheme.html" %}{% endif %}
         {% if heart_fields and not heart_search %}
         <button class="btn btn--primary" type="button" disabled aria-describedby="search-availability">유사 기록 검색</button>
         {% else %}
@@ -176,3 +178,4 @@
 {% include "shared/_devbar.html" %}
 </body>
 </html>
+{# CYPERCARE_CKKS_INTEGRATION_V2 #}

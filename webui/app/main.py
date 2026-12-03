@@ -165,7 +165,7 @@ def draft_page(request: Request, key: str, state: str | None = None):
         return _not_found(f"시안 {DRAFTS[key]['letter']} 는 아직 준비 중입니다.")
     c_legacy = key == "c" and (state in ("legacy", "legacy-empty") or not heart_query.enabled())
     if (key in ("a", "b") and state != "legacy") or (key == "c" and not c_legacy):
-        form = {**heart_fields.form_values(example=key == "b"), "top_k": heart_query.DEFAULT_TOP_K}
+        form = {**heart_fields.form_values(example=key == "b"), "top_k": heart_query.DEFAULT_TOP_K, "scheme": heart_query.default_scheme()}
         context = _heart_context(key, form)
     elif state == "empty" or (c_legacy and state == "legacy-empty"):
         context = _draft_context(key)
@@ -183,7 +183,7 @@ def _heart_context(key: str, form: dict, result=None, error=None) -> dict:
     context = _draft_context(key, form, result, error)
     context["heart_fields"] = heart_fields.FIELDS
     context["heart_groups"] = heart_fields.groups()
-    # 발표 모드(B)는 목표 흐름을 보여 주는 화면이다.
+    # 검색은 의료진 화면(A)에서만 켠다. 발표 모드(B)는 목표 흐름을 보여 주는 화면이다.
     context["heart_search"] = key in ("a", "c") and heart_query.enabled()
     return context
 
@@ -200,7 +200,7 @@ async def heart_search(request: Request):
     else:
         try:
             vector = await run_in_threadpool(heart_query.vectorize, values)
-            found = await run_in_threadpool(heart_query.search, vector, top_k)
+            found = await run_in_threadpool(heart_query.search, vector, top_k, form.get("scheme", "plaintext"))
             result = heart_query.present(form, values, top_k, found)
         except heart_query.SearchUnavailable as exc:
             error, status = {"message": str(exc), "fields": {}}, 502
@@ -225,7 +225,7 @@ async def heart_search_c(request: Request):
     else:
         try:
             vector = await run_in_threadpool(heart_query.vectorize, values)
-            found = await run_in_threadpool(heart_query.search, vector, top_k)
+            found = await run_in_threadpool(heart_query.search, vector, top_k, form.get("scheme", "plaintext"))
             result = heart_query.present(form, values, top_k, found)
         except heart_query.SearchUnavailable as exc:
             error, status = {"message": str(exc), "fields": {}}, 502
@@ -308,3 +308,8 @@ def healthz():
 @app.exception_handler(TemplateNotFound)
 async def template_not_found(request: Request, exc: TemplateNotFound):
     return HTMLResponse(f'<p role="alert">템플릿이 없습니다: {exc.name}</p>', status_code=500)
+
+# CyperCare CKKS web demo router (local only)
+from .ckks_routes import router as ckks_router
+app.include_router(ckks_router)
+# CYPERCARE_CKKS_INTEGRATION_V2

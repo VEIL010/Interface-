@@ -191,7 +191,7 @@ def draft_page(request: Request, key: str, state: str | None = None):
     legacy = _uses_legacy(key, state)
     if not legacy:
         # 발표 모드(B)와 벤치마크 콘솔(D)은 바로 실행해 볼 수 있게 예시 값으로 채운다
-        form = {**heart_fields.form_values(example=key in PIPELINE_DRAFTS), "top_k": heart_query.DEFAULT_TOP_K}
+        form = {**heart_fields.form_values(example=key in PIPELINE_DRAFTS), "top_k": heart_query.DEFAULT_TOP_K, "scheme": heart_query.default_scheme()}
         context = _heart_context(key, form)
     elif state in ("empty", "legacy-empty"):
         context = _draft_context(key)
@@ -239,7 +239,7 @@ async def _heart_search(request: Request, key: str) -> HTMLResponse:
             started = time.perf_counter()
             vector = await run_in_threadpool(heart_query.vectorize, values)
             preprocess_ms = (time.perf_counter() - started) * 1000
-            found = await run_in_threadpool(heart_query.search, vector, top_k)
+            found = await run_in_threadpool(heart_query.search, vector, top_k, form["scheme"])
             result = heart_query.present(form, values, top_k, found)
             if key in PIPELINE_DRAFTS:
                 result = heart_query.with_pipeline(result, vector, found, preprocess_ms)
@@ -347,3 +347,7 @@ def healthz():
 @app.exception_handler(TemplateNotFound)
 async def template_not_found(request: Request, exc: TemplateNotFound):
     return HTMLResponse(f'<p role="alert">템플릿이 없습니다: {exc.name}</p>', status_code=500)
+
+# CKKS standalone test page; normal A/B/C/D routes remain unchanged.
+from .ckks_routes import router as ckks_router
+app.include_router(ckks_router)

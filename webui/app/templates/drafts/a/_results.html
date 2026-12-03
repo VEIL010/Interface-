@@ -84,7 +84,7 @@
 
 {% elif result %}
 {# ── 결과 ─────────────────────────────────────────────────────── #}
-<div class="sheet" data-query='{{ result.query.inputs|tojson }}' data-top-k="{{ result.top_k }}"
+<div class="sheet" data-query='{{ result.query.inputs|tojson }}' data-top-k="{{ result.top_k }}" data-scheme="{{ result.scheme | default('plaintext') }}"
      {% if result.results %}data-summary="검색 완료. 유사 기록 {{ result.results|length }}건, 1위 {{ result.results[0].record_id }}, 유사도 {{ result.results[0].score_text }}."{% endif %}>
   <div class="sheet__head">
     <div class="sheet__titles">

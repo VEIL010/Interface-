@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CyperCare · CKKS 암호화 의료 검색</title>
+<style>
+:root{font-family:system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;color:#203045;background:#f6f8fc}
+*{box-sizing:border-box}body{margin:0}a{color:#245abc;text-decoration:none}a:hover{text-decoration:underline}
+header{background:white;border-bottom:1px solid #e5e9f1;padding:20px clamp(18px,4vw,65px);display:flex;justify-content:space-between;gap:12px;align-items:center}
+header strong{font-size:20px;color:#153866}nav{font-size:14px}main{max-width:1280px;padding:32px 20px;margin:auto}
+h1{font-size:clamp(25px,3vw,34px);margin:0 0 8px}.subtitle{color:#60718b;line-height:1.65;margin:0 0 24px}
+.flag{display:inline-block;background:#e7f0ff;color:#1c559f;border:1px solid #bfd7ff;border-radius:999px;padding:6px 11px;font-size:12px;font-weight:700;margin-bottom:12px}
+.layout{display:grid;grid-template-columns:minmax(330px,1.1fr) minmax(330px,.9fr);gap:20px;align-items:start}
+.panel{background:white;border:1px solid #e3e8f2;box-shadow:0 9px 24px #1e38550a;border-radius:18px;padding:24px}
+.panel h2{font-size:18px;margin:0 0 12px}.group{border:0;border-bottom:1px solid #edf0f6;padding:13px 0 19px;margin:0}
+.group:last-child{border-bottom:0}.group legend{font-size:13px;color:#245ba4;font-weight:800;padding:7px 0}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+.field label{display:block;font-size:13px;font-weight:600;margin-bottom:7px}.field small{display:block;font-size:11px;color:#8491a2;margin-top:3px}
+.field input,.field select{width:100%;height:41px;border:1px solid #d8e1ee;border-radius:9px;padding:0 12px;font:inherit;font-size:14px;background:#fff;color:#203045}
+.field input:focus,.field select:focus{outline:2px solid #4c8dfc;outline-offset:1px}.field .error{color:#ad2e3f}
+.row{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.run{margin-top:18px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+.button{border:0;background:#245ca9;color:#fff;border-radius:11px;padding:13px 18px;font:inherit;font-weight:750;cursor:pointer}
+.button:hover{background:#154a92}.button:disabled{opacity:.6;cursor:wait}.secondary{font-size:12px;color:#69788b}
+.status{border:1px solid #e4eaf3;background:#f9fbfe;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:13px;line-height:1.6}
+.status.ok{border-color:#d7ebdf;background:#f3fbf6}.alert{background:#fff2f2;border:1px solid #f4c3c8;border-radius:12px;padding:13px;color:#982a35;margin:14px 0}
+.results{display:grid;gap:10px;list-style:none;padding:0;margin:16px 0}.result{border:1px solid #e8eef7;border-radius:12px;padding:14px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.result .rank{font-weight:850;color:#7390b8;min-width:33px}.result .id{font-weight:750;flex:1}.result .score{font-variant-numeric:tabular-nums;font-weight:800;color:#245ca9}
+.details{margin-top:16px;padding:13px;background:#f7f9fc;border-radius:11px;color:#68778a;font-size:13px;line-height:1.7}
+@media(max-width:870px){.layout{grid-template-columns:1fr}.panel{padding:20px}}
+@media(max-width:430px){.fields{grid-template-columns:1fr}.run{align-items:stretch;flex-direction:column}}
+</style>
+</head>
+<body>
+<header>
+  <div><strong>CyperCare</strong> <span class="secondary">/ CKKS Medical Search</span></div>
+  <nav><a href="/">기존 웹사이트</a> · <a href="/drafts">화면 목록</a></nav>
+</header>
+<main>
+  <span class="flag">실제 CKKS Client / Server · 로컬 데모</span>
+  <h1>암호화된 의료 기록 유사도 검색</h1>
+  <p class="subtitle">13개 의료 속성 → 32D 벡터화 → Client에서 Query 암호화 → 8300 서버에서 암호문 연산 → Client에서 복호화 및 Top-K 선정</p>
+  <div class="layout">
+    <section class="panel" aria-labelledby="input-title">
+      <h2 id="input-title">환자 정보 입력 <span class="secondary">Heart Disease · Cleveland</span></h2>
+      <form action="/ckks/search" method="post" id="search-form" autocomplete="off">
+      {% for group in groups %}
+        <fieldset class="group">
+        <legend>{{ group.title }}</legend>
+        <div class="fields">
+          {% for field in group.fields %}
+          <div class="field">
+            <label for="f-{{ field.key }}">{{ field.label }}{% if not field.required %} <small>선택</small>{% endif %}</label>
+            {% if field.options %}
+            <select name="{{ field.key }}" id="f-{{ field.key }}"{% if field.required %} required{% endif %}>
+              <option value="">선택하세요</option>
+              {% for key,label in field.options %}<option value="{{ key }}" {% if form[field.key]|string == key|string %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            {% else %}
+            <input type="number" name="{{ field.key }}" id="f-{{ field.key }}" value="{{ form[field.key] }}" step="{{ field.step }}" {% if field.min is not none %}min="{{ field.min }}"{% endif %} {% if field.max is not none %}max="{{ field.max }}"{% endif %} {% if field.required %}required{% endif %}>
+            {% endif %}
+            {% if field_errors.get(field.key) %}<small class="error">{{ field_errors[field.key] }}</small>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        </fieldset>
+      {% endfor %}
+      <div class="run">
+        <label>결과 수 <select name="top_k">{% for n in topk_options %}<option value="{{ n }}" {% if form.top_k|int == n %}selected{% endif %}>Top-{{ n }}</option>{% endfor %}</select></label>
+        <button class="button" type="submit" id="run-button">CKKS 암호화 검색 실행</button>
+      </div>
+      </form>
+    </section>
+    <aside class="panel" aria-live="polite">
+      <h2>검색 결과</h2>
+      <div class="status {% if ready %}ok{% endif %}">{{ readiness }}</div>
+      {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+      {% if result %}
+      <div class="flag">암호화 검색 완료 · 평문 대체 아님</div>
+      <p class="secondary">등록 기록 {{ result.searched }}개 · Top-{{ result.top_k }} · Client 복호화 결과</p>
+      <ol class="results">
+        {% for hit in result.results %}
+        <li class="result"><span class="rank">#{{ hit.rank }}</span><span class="id">{{ hit.record_id }}</span><span class="score">{{ hit.score_text }}</span></li>
+        {% endfor %}
+      </ol>
+      <div class="details">CLI 검색 왕복 시간(프로세스 시작·암호화·네트워크·복호화 포함): 약 {{ '%.2f'|format(result.elapsed_ms) }} ms<br>검색 결과의 점수는 의료 진단이나 위험 확률이 아닌 벡터 코사인 유사도입니다.</div>
+      {% else %}
+      <p class="secondary">예시 값이 채워져 있어요. 왼쪽 입력을 수정하고 암호화 검색을 실행하세요.</p>
+      <div class="details">이 화면은 기존 평문 API(8200)를 호출하지 않습니다. Interface가 신뢰된 Client 역할을 하며, 로컬 CKKS Client를 실행합니다. 비밀키는 Client 측에만 존재합니다.<br>연구용 공개 의료 데이터로만 테스트하세요.</div>
+      {% endif %}
+    </aside>
+  </div>
+</main>
+<script>
+document.getElementById('search-form').addEventListener('submit',function(){
+ const button=document.getElementById('run-button');button.disabled=true;button.textContent='CKKS 검색 중…';
+});
+</script>
+</body>
+</html>

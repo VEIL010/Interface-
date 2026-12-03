@@ -33,7 +33,8 @@
     var sheet = results.querySelector('[data-query]');
     searched = sheet ? {
       inputs: JSON.parse(sheet.dataset.query),
-      topK: sheet.dataset.topK
+      topK: sheet.dataset.topK,
+      scheme: sheet.dataset.scheme || "plaintext"
     } : null;
     status.textContent = sheet ? sheet.dataset.summary || '' : '';
     showStaleNotice();
@@ -42,6 +43,7 @@
   function showStaleNotice() {
     var changed = searched && (
       searched.topK !== form.elements.top_k.value ||
+      searched.scheme !== (form.elements.scheme && form.elements.scheme.value || "plaintext") ||
       searched.inputs.some(function (input) {
         // 숫자 입력란과 선택 상자를 같이 비교하려고 글자로 맞춘다 ("52" 와 52 는 같다)
         var current = form.elements[input.key].value;

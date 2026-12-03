@@ -1,0 +1,12 @@
+/* Added by CyperCare integrated CKKS UI; strictly scoped styles. */
+.cc-scheme { min-width: 0; width:100%; max-width:100%; margin: 12px 0; padding: 0; border:0; flex: 1 1 100%; box-sizing:border-box; }
+.cc-scheme__legend { padding:0; margin:0 0 8px; font-size:13px; font-weight:700; color:inherit; }
+.cc-scheme__options { display:flex; flex-wrap:wrap; gap:8px; }
+.cc-scheme__choice { position:relative; display:flex; align-items:center; gap:10px; padding:10px 12px; min-width:142px; flex:1 1 158px; border:1px solid #a5aaba75; border-radius:12px; cursor:pointer; background:rgba(128,128,128,.045); color:inherit; box-sizing:border-box; }
+.cc-scheme__choice:has(input:checked) { border-color:#5869d8; background:rgba(92,105,214,.085); box-shadow:inset 0 0 0 1px #5869d855; }
+.cc-scheme__choice:focus-within { outline:2px solid #637bd4; outline-offset:2px; }
+.cc-scheme__choice input { accent-color:#566cd6; flex:0 0 auto; width:16px; height:16px; }
+.cc-scheme__choice span { display:flex; flex-direction:column; gap:3px; }
+.cc-scheme__choice b { font-size:13px; font-weight:700; line-height:1.35; }
+.cc-scheme__choice small { font-size:11px; line-height:1.3; opacity:.75; }
+.cc-scheme__hint { margin:8px 0 0; font-size:11px; line-height:1.55; color:inherit; opacity:.75; }

@@ -1,0 +1,15 @@
+{# Existing UI: choose an actual search backend; CKKS never silently falls back. #}
+<fieldset class="cc-scheme" aria-label="검색 방식">
+  <legend class="cc-scheme__legend">검색 방식</legend>
+  <div class="cc-scheme__options">
+    <label class="cc-scheme__choice">
+      <input type="radio" name="scheme" value="plaintext"{% if form.get('scheme', 'plaintext') == 'plaintext' %} checked{% endif %}>
+      <span><b>Plaintext</b><small>기존 평문 기준 검색</small></span>
+    </label>
+    <label class="cc-scheme__choice">
+      <input type="radio" name="scheme" value="ckks-hec3"{% if form.get('scheme') == 'ckks-hec3' %} checked{% endif %}>
+      <span><b>CKKS 암호화</b><small>실제 Client/Server HE-Cossim</small></span>
+    </label>
+  </div>
+  <p class="cc-scheme__hint">CKKS 선택 시 로컬 Client가 암호화·복호화하고 평가 서버(8300)는 암호문만 계산합니다. 연구용 로컬 데모입니다.</p>
+</fieldset>

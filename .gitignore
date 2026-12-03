@@ -5,3 +5,5 @@ __pycache__/
 .env
 .env.*
 .pipeline-data/
+/.ckks-ui-backup/
+*.before_ckks

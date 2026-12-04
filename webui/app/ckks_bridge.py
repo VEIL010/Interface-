@@ -32,7 +32,9 @@ def core_dir() -> Path:
 
 def client_path() -> Path:
     # No user-controlled path: environment configured by local operator only.
-    return core_dir() / "ckks-client"
+    # Windows 에서 go build 는 ckks-client.exe 를 만든다.
+    name = "ckks-client.exe" if os.name == "nt" else "ckks-client"
+    return core_dir() / name
 
 
 def state_dir() -> Path:
@@ -41,9 +43,9 @@ def state_dir() -> Path:
 
 
 def readiness() -> tuple[bool, str]:
-    if not (heart_query.pipeline_dir() / "preprocessor.joblib").is_file():
+    if not (heart_query.pipeline_dir("heart") / "preprocessor.joblib").is_file():
         return False, "Heart 32D 전처리기가 없습니다. VEIL_PIPELINE_DIR을 확인하세요."
-    if not (heart_query.pipeline_dir() / "metadata.json").is_file():
+    if not (heart_query.pipeline_dir("heart") / "metadata.json").is_file():
         return False, "Heart 전처리 metadata.json이 없습니다."
     if not client_path().is_file():
         return False, "BlindMatchCore/ckks-client가 없습니다. 먼저 go build를 실행하세요."

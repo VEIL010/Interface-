@@ -1,0 +1,31 @@
+{#- 데이터셋 모드 전환. 모드마다 입력 속성 · 전처리기 · 검색 API DB 가 따로다 (heart 13개 → 32D, diabetes 15개 → 64D).
+    각 시안의 원래 세그먼트 버튼 모양을 그대로 쓴다: C 는 '몇 건을 볼까요?'(.count .seg), D 는 '결과 개수'(.fs .seg).
+    모드를 바꾸면 그 모드의 화면을 새로 연다 (입력 속성이 달라서 폼을 이어 쓸 수 없다). -#}
+{% if mode_links is defined and mode_links %}
+{% if draft is defined and draft.key == 'd' %}
+<fieldset class="fs ds-pick ds-pick--d">
+  <legend class="fs__legend">데이터셋</legend>
+  <nav class="seg" aria-label="데이터셋 모드">
+    {% for m in mode_links %}
+    <a class="seg__label" href="{{ m.href }}"{% if m.current %} aria-current="page"{% endif %}
+       title="{{ m.name }} · 의료 속성 {{ m.count }}개 → {{ m.dim }}차원{% if not m.ready %} · 전처리기/검색 API 미연결{% endif %}">
+      <span class="ds-pick__name">{{ m.name }}</span>
+      <span class="ds-pick__meta">{{ m.count }}개 속성 · {{ m.dim }}D{% if not m.ready %} · 미연결{% endif %}</span>
+    </a>
+    {% endfor %}
+  </nav>
+</fieldset>
+{% else %}
+<div class="count ds-pick ds-pick--c">
+  <p class="count__label" id="ds-pick-label">어떤 데이터에서 찾을까요? <span class="count__tech">데이터셋</span></p>
+  <nav class="seg" aria-labelledby="ds-pick-label">
+    {% for m in mode_links %}
+    <a class="seg__opt" href="{{ m.href }}"{% if m.current %} aria-current="page"{% endif %}
+       title="{{ m.name }} · 의료 속성 {{ m.count }}개 → {{ m.dim }}차원{% if not m.ready %} · 전처리기/검색 API 미연결{% endif %}">
+      <span class="seg__face"><span class="ds-pick__name">{{ m.name }}</span><span class="ds-pick__meta">{{ m.count }}개 속성{% if not m.ready %} · 미연결{% endif %}</span></span>
+    </a>
+    {% endfor %}
+  </nav>
+</div>
+{% endif %}
+{% endif %}

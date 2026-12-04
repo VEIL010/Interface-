@@ -10,9 +10,19 @@
  * 아직 할 수 없는 단계는 회색 숫자 · 점선 레일의 "예고" 상태로 무엇이 나올지만 한 줄로 알린다
  * (시안 C의 step--upcoming). 요청이 끝나면 결과가 생긴 단계로 초점과 화면을 옮긴다 (시안 C의 extra.js).
  * 화면 글자는 모두 textContent 로 넣는다 (CSV 열 이름 · 데이터셋 이름이 그대로 들어오기 때문).
+ *
+ * 데이터셋 모드(?dataset=heart|diabetes)마다 의료 속성 · 전처리기 · 활성 등록본이 따로다. 모든 요청에
+ * 이 모드를 붙이고(GET 은 ?dataset=, POST 는 본문 dataset), 모드를 바꾸면 새 화면으로 연다.
  */
 (() => {
   const page = document.body.dataset.page === "register" ? "register" : "search";
+  const DATASET = (new URLSearchParams(location.search).get("dataset") || "heart").trim();
+  // 이 화면의 다른 화면 링크에 모드를 붙인다 (예: "register" → "register?dataset=diabetes")
+  const withDataset = (href) => {
+    const url = new URL(href, location.href);
+    url.searchParams.set("dataset", DATASET);
+    return url.origin === location.origin ? url.pathname + url.search + url.hash : url.href;
+  };
   const $ = (id) => document.getElementById(id);
   const MISSING = "__MISSING__";
   // 정답 레이블 · 식별자로 보이는 열 이름. 기관 서비스(enrollment.py BLOCKED_COLUMNS)와 같은 목록이다.
@@ -44,8 +54,10 @@
   async function api(path, body) {
     let response;
     try {
-      response = await fetch(new URL(path.slice(1), new URL("./", location.href)), body === undefined ? { cache: "no-store" } : {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      const url = new URL(path.slice(1), new URL("./", location.href));
+      if (body === undefined) url.searchParams.set("dataset", DATASET);
+      response = await fetch(url, body === undefined ? { cache: "no-store" } : {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, dataset: DATASET }),
       });
     } catch {
       throw new Error("기관 서비스에 연결하지 못했습니다. Interface 서버가 실행 중인지 확인해 주세요.");
@@ -317,7 +329,7 @@
     if (blocked) {
       fillAlert("query-unavailable", "이 등록본은 여기서 검색할 수 없어요",
         { message: "이 등록본의 기관 전처리기가 이 컴퓨터에 없어요. CSV를 다시 등록해 주세요." },
-        null, { href: "register", text: "데이터셋 등록 화면으로" });
+        null, { href: withDataset("register"), text: "데이터셋 등록 화면으로" });
     } else {
       clearAlert("query-unavailable");
     }
@@ -717,9 +729,11 @@
     let next = null;
     try {
       let response = null;
-      try { response = await fetch(new URL("api/sample", new URL("./", location.href)), { cache: "no-store" }); } catch { /* 아래에서 알린다 */ }
+      const sampleUrl = new URL("api/sample", new URL("./", location.href));
+      sampleUrl.searchParams.set("dataset", DATASET);
+      try { response = await fetch(sampleUrl, { cache: "no-store" }); } catch { /* 아래에서 알린다 */ }
       if (!response?.ok) throw new Error("기관 서비스에서 합성 예시를 받지 못했습니다. 실행 중인지 확인해 주세요.");
-      await inspectCsv(await response.text(), "veil-synthetic-sample.csv");
+      await inspectCsv(await response.text(), `veil-synthetic-${DATASET}-sample.csv`);
       next = $("s2-title");
     } catch (error) {
       next = fillAlert("file-error", "파일을 불러오지 못했어요", error);
@@ -936,6 +950,39 @@
     target.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "center" });
   });
 
+  // 머리의 데이터셋 모드 전환. 모드마다 등록본이 따로라 전환은 새 화면으로 연다.
+  function renderModeSwitch() {
+    const box = $("ds-switch");
+    const list = state.schema?.datasets || [];
+    if (!box || !list.length) return;
+    const items = list.map((item) => {
+      const link = el("a", undefined, "seg__opt");
+      const url = new URL(location.href);
+      url.searchParams.set("dataset", item.key);
+      link.href = url.pathname + url.search;
+      if (item.key === state.schema.dataset?.key) link.setAttribute("aria-current", "page");
+      link.title = `${item.title} · 의료 속성 ${item.count}개`;
+      const face = el("span", undefined, "seg__face");
+      face.append(el("span", item.name, "ds-pick__name"), el("span", `${item.count}개 속성`, "ds-pick__meta"));
+      link.append(face);
+      return link;
+    });
+    $("ds-switch-list").replaceChildren(...items);
+    box.hidden = false;
+    const name = state.schema.dataset?.name;
+    const input = $("dataset-name");
+    if (name && input && input.value === input.defaultValue) input.value = input.defaultValue = `${name} 테스트 데이터셋`;
+    if (name && $("now-label")) $("now-label").textContent = `현재 ${name} 등록본`;
+    if (name) document.title = `${document.title.replace(/ · .*$/, "")} · ${name}`;
+  }
+  // 다른 화면으로 가는 링크(등록 ↔ 검색 ↔ 의료진 화면)가 지금 모드를 그대로 열게 한다
+  function keepDatasetInLinks() {
+    document.querySelectorAll("a[href]").forEach((link) => {
+      const href = link.getAttribute("href");
+      if (href === "register" || href === "./" || href.startsWith("/drafts/")) link.setAttribute("href", withDataset(href));
+    });
+  }
+
   // 기관 서비스가 꺼져 있었으면 "연결 다시 확인"이 이 함수를 다시 부른다.
   async function initialize() {
     if (state.busy) return;
@@ -943,6 +990,7 @@
     let ready = false;
     try {
       state.schema = await api("/api/schema");
+      renderModeSwitch();
       if (page === "register") {
         $("file-limits").textContent = `최대 ${Math.round(state.schema.max_bytes / 1048576)} MB · ${state.schema.max_rows.toLocaleString()}행`;
         $("field-count").textContent = `의료 속성 ${fields().length}개`;
@@ -970,6 +1018,7 @@
     resetResults();
     renderQueryStep();
   }
+  keepDatasetInLinks();
   renderNow();
   syncButtons();
   initialize();

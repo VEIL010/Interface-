@@ -9,8 +9,10 @@
 <title>{{ meta.service.name }} {{ meta.service.subtitle }} · 시안 {{ draft.letter }}</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="{{ asset('drafts/' ~ draft.key ~ '/style.css') }}">
+<link rel="stylesheet" href="{{ asset('shared/mode-switch.css') }}">
 </head>
 <body>
+{% include "shared/_devbar.html" %}
 {#- 시안 C · 단계형 가이드
     ① 은 고정(입력 폼), ②–④ 는 #results 안에서 _results.html 이 그린다. -#}
 <div class="page">
@@ -35,6 +37,7 @@
         <div class="step__body">
           <h2 class="step__title" id="s1-title"><span class="vh">1단계. </span>환자 정보를 입력해 주세요</h2>
           <p class="step__lead"><span class="s">처음에는 예시 값이 들어 있어요.</span> <span class="s">환자 값으로 바꿔 주세요.</span></p>
+          {% include "shared/_mode_switch.html" %}
 
           <form class="form" method="post" data-bm-search action="{{ urls.search }}" data-bm-target="#results" novalidate>
             <div class="fields">
@@ -95,7 +98,6 @@
   </div>
 </div>
 
-{% include "shared/_devbar.html" %}
 <script src="{{ asset('shared/bm.js') }}" defer></script>
 <script src="{{ asset('drafts/' ~ draft.key ~ '/extra.js') }}" defer></script>
 </body>

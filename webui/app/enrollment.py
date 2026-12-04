@@ -2,6 +2,9 @@
 
 This institution-side service supports plaintext testing only; CKKS is not connected.
 The team's pipeline is imported read-only rather than forked or edited.
+
+데이터셋 모드(?dataset=heart|diabetes)마다 의료 속성 · 전처리기 · 활성 등록본이 따로다.
+GET 은 쿼리 ?dataset=, POST 는 본문의 "dataset" 으로 모드를 고른다 (없으면 heart).
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -29,7 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import heart_fields as fields_module
+from . import modes
 
 ROOT = Path(__file__).resolve().parent
 MAX_CSV_BYTES = 1024 * 1024
@@ -66,12 +70,37 @@ class _LazyPipeline:
 
 
 pipeline = _LazyPipeline()
-FIELDS = fields_module.FIELDS
+DEFAULT_MODE = modes.get(None)
+# 예전 이름 (heart 모드). 모드별 값은 Schema 를 쓴다.
+FIELDS = DEFAULT_MODE.fields
 KEYS = [field["key"] for field in FIELDS]
-# 화면에서 입력란을 묶는 단위. Interface- 의료진 화면과 같은 묶음을 쓴다 (없으면 한 묶음).
-GROUPS = [{"title": title, "keys": list(keys)} for title, keys in getattr(fields_module, "GROUPS", ())] \
-    or [{"title": "의료 속성", "keys": KEYS}]
 MISSING = "__MISSING__"
+# diabetes 원본 CSV 의 나이는 "[60-70)" 같은 10년 구간이다. 파이프라인처럼 구간 중앙값으로 읽는다.
+AGE_BAND = re.compile(r"[\[(]\s*(\d+(?:\.\d+)?)\s*[-,]\s*(\d+(?:\.\d+)?)\s*[\])]")
+
+
+class Schema:
+    """한 데이터셋 모드의 등록 스키마: 입력란 · 묶음 · 파이프라인 열 이름."""
+    def __init__(self, mode: modes.Mode):
+        self.mode = mode
+        self.key = mode.key
+        self.fields = list(mode.fields)
+        self.keys = [field["key"] for field in self.fields]
+        # 화면에서 입력란을 묶는 단위. Interface- 의료진 화면과 같은 묶음을 쓴다 (없으면 한 묶음).
+        self.groups = [{"title": title, "keys": list(keys)} for title, keys in mode.groups_spec] \
+            or [{"title": "의료 속성", "keys": self.keys}]
+        self.categorical = [field["key"] for field in self.fields if field["options"]]
+
+
+SCHEMAS = {key: Schema(mode) for key, mode in modes.MODES.items()}
+
+
+def schema_for(name) -> Schema:
+    if name is None or name == "":
+        return SCHEMAS[DEFAULT_MODE.key]
+    if not isinstance(name, str) or name not in SCHEMAS:
+        raise InputError("지원하지 않는 데이터셋 모드입니다: " + ", ".join(SCHEMAS))
+    return SCHEMAS[name]
 
 
 class InputError(Exception):
@@ -81,7 +110,7 @@ class InputError(Exception):
 
 
 # 정답 레이블 · 식별자로 보이는 열 이름. 의료 속성에 연결하면 검증에서 거절한다 (화면도 같은 목록으로 미리 막는다).
-BLOCKED_COLUMNS = {"target", "num", "record_id", "patient_id", "id"}
+BLOCKED_COLUMNS = {"target", "num", "record_id", "patient_id", "id", "readmitted", "encounter_id", "patient_nbr"}
 
 
 class NotSent(InputError):
@@ -124,9 +153,10 @@ def parse_csv(text: str):
         raise InputError("CSV 형식을 읽지 못했습니다. UTF-8 CSV를 사용해 주세요.") from None
 
 
-def normalize_row(raw: dict, row_number: int):
+def normalize_row(raw: dict, row_number: int, schema: Schema | None = None):
+    schema = schema or SCHEMAS[DEFAULT_MODE.key]
     normalized, issues = {}, []
-    for field in FIELDS:
+    for field in schema.fields:
         key = field["key"]
         value = raw.get(key)
         text = "" if value is None else str(value).strip()
@@ -134,16 +164,32 @@ def normalize_row(raw: dict, row_number: int):
             normalized[key] = None
             continue
         reason = None
+        if field["options"]:
+            allowed = [v for v, _ in field["options"]]
+            if text in allowed:
+                normalized[key] = text
+                continue
+            try:
+                number = float(text)
+                code = str(int(number)) if math.isfinite(number) and number.is_integer() else None
+            except (TypeError, ValueError, OverflowError):
+                code = None
+            if code in allowed:
+                normalized[key] = code   # 1.0 과 1 을 같은 범주로 읽는다
+            else:
+                issues.append({"row": row_number, "field": key, "message": "지원 값: " + ", ".join(allowed)})
+            continue
+        band = AGE_BAND.fullmatch(text) if schema.key == "diabetes" and key == "age" else None
         try:
-            number = float(text)
+            if band:
+                low, high = float(band.group(1)), float(band.group(2))
+                if high <= low:
+                    raise ValueError("bad band")
+                number = (low + high) / 2
+            else:
+                number = float(text)
             if not math.isfinite(number) or abs(number) > 1_000_000:
                 reason = "유한한 숫자여야 하며 절댓값은 1,000,000 이하여야 합니다."
-            elif field["options"]:
-                allowed = {v for v, _ in field["options"]}
-                if not number.is_integer() or str(int(number)) not in allowed:
-                    reason = "지원 코드: " + ", ".join(sorted(allowed))
-                else:
-                    normalized[key] = str(int(number))
             elif field["step"] == "1" and not number.is_integer():
                 reason = "정수를 입력해 주세요."
             elif field["min"] is not None and number < field["min"]:
@@ -153,15 +199,16 @@ def normalize_row(raw: dict, row_number: int):
             else:
                 normalized[key] = number
         except (TypeError, ValueError, OverflowError):
-            reason = "숫자 또는 결측값(빈 셀, ?)을 사용해 주세요."
+            reason = "숫자 또는 결측값(빈 셀, ?)을 사용해 주세요." + (" 나이는 [60-70) 같은 구간도 됩니다." if schema.key == "diabetes" and key == "age" else "")
         if reason:
             issues.append({"row": row_number, "field": key, "message": reason})
     return normalized, issues
 
 
-def _frame(rows):
+def _frame(rows, schema: Schema | None = None):
     # Consistent canonical category strings avoid separate categories for 1 and 1.0.
-    return pipeline.prepare_columns(pd.DataFrame(rows, columns=KEYS))
+    schema = schema or SCHEMAS[DEFAULT_MODE.key]
+    return pipeline.prepare_columns(pd.DataFrame(rows, columns=schema.keys), schema.key)
 
 
 def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
@@ -267,17 +314,38 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
         except (httpx.HTTPError, ValueError):
             raise AmbiguousDelivery("수신 서버의 응답을 확인하지 못했습니다. ‘연결 다시 확인’으로 등록 상태를 확인해 주세요.", status=502) from None
 
-    def current_active():
-        """수신 서버의 활성 등록본. 연결하지 못하면 None."""
+    def mode_active(meta: dict, schema: Schema):
+        """/v1/meta 에서 이 모드의 활성 등록본. 모드별 목록이 없는 예전 API 는 active 를 heart 로 본다."""
+        if isinstance(meta.get("active_by_mode"), dict):
+            active = meta["active_by_mode"].get(schema.key)
+        else:
+            active = meta.get("active") if schema.key == DEFAULT_MODE.key else None
+        if active and active.get("mode", DEFAULT_MODE.key) != schema.key:
+            return None
+        return active
+
+    def fetch_active(schema: Schema):
+        return mode_active(remote("GET", "/v1/meta"), schema)
+
+    def current_active(schema: Schema):
+        """수신 서버에 있는 이 모드의 활성 등록본. 연결하지 못하면 None."""
         try:
-            return remote("GET", "/v1/meta").get("active")
+            return fetch_active(schema)
         except InputError:
             return None
 
-    loaded = {}  # (등록본 ID, 해시) → 전처리기. 활성 등록본 하나만 둔다.
+    def local_mode(dataset_id) -> str:
+        """기관 쪽에 저장한 등록본의 모드 (예전 등록본은 manifest 에 없으니 heart)."""
+        try:
+            manifest = json.loads((data_dir / dataset_id / "manifest.json").read_text(encoding="utf-8"))
+            return manifest.get("mode") or DEFAULT_MODE.key
+        except (OSError, ValueError, AttributeError):
+            return DEFAULT_MODE.key
+
+    loaded = {}  # (등록본 ID, 해시) → 전처리기. 모드마다 활성 등록본 하나씩.
     loaded_lock = threading.Lock()
 
-    def load_transformer(dataset_id, expected_hash):
+    def load_transformer(dataset_id, expected_hash, schema: Schema):
         """해시를 확인한 바이트에서 그대로 전처리기를 읽는다 (확인과 읽기 사이에 파일이 바뀌어도 안전)."""
         try:
             if str(uuid.UUID(str(dataset_id))) != dataset_id:
@@ -292,39 +360,40 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
         if digest != expected_hash:
             raise InputError("전처리기 버전이 등록본과 다릅니다. 다시 등록해 주세요.", status=409)
         with loaded_lock:
-            transformer = loaded.get((dataset_id, digest))
+            transformer = loaded.get((dataset_id, digest, schema.key))
             if transformer is None:
                 try:
                     transformer = joblib.load(io.BytesIO(raw))
                     encoder = transformer.named_transformers_["categorical"].named_steps["encode"]
-                    if len(encoder.categories_) != len(pipeline.CATEGORICAL_COLUMNS):
+                    if len(encoder.categories_) != len(schema.categorical) or local_mode(dataset_id) != schema.key:
                         raise ValueError("Unexpected transformer")
                 except Exception:
                     raise InputError("이 등록본의 기관 전처리기를 읽지 못했습니다. CSV를 다시 등록해 주세요.", status=409) from None
-                loaded.clear()
-                loaded[(dataset_id, digest)] = transformer
+                for old in [item for item in loaded if item[2] == schema.key]:
+                    del loaded[old]
+                loaded[(dataset_id, digest, schema.key)] = transformer
         return transformer, digest
 
-    def known_categories(transformer):
+    def known_categories(transformer, schema: Schema):
         encoder = transformer.named_transformers_["categorical"].named_steps["encode"]
         return {column: [str(value) for value in values]
-                for column, values in zip(pipeline.CATEGORICAL_COLUMNS, encoder.categories_)}
+                for column, values in zip(schema.categorical, encoder.categories_)}
 
-    def active_status():
+    def active_status(schema: Schema):
         try:
-            active = remote("GET", "/v1/meta").get("active")
+            active = fetch_active(schema)
         except InputError:
             return {"active": None, "server_connected": False, "encryption_connected": False,
                     "query_ready": False, "categories": None}
         categories = None
         if active:
             try:
-                categories = known_categories(load_transformer(active["dataset_id"], active["transformer_hash"])[0])
+                categories = known_categories(load_transformer(active["dataset_id"], active["transformer_hash"], schema)[0], schema)
             except InputError:
                 categories = None
         # 범주 목록은 검색 화면이 등록본에 있는 값만 고르게 하는 데 쓴다. 서버 쪽 검사는 그대로 한다.
         return {"active": active, "server_connected": True, "encryption_connected": False,
-                "query_ready": categories is not None, "categories": categories}
+                "query_ready": categories is not None, "categories": categories, "dataset": schema.key}
 
     # 두 화면: 여러 번 쓰는 등록본 검색(/)과 데이터셋마다 한 번 쓰는 데이터셋 등록(/register)
     @app.get("/")
@@ -346,30 +415,40 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
         return {"ok": True, "mode": "local_plaintext"}
 
     @app.get("/api/schema")
-    def schema():
-        return {"fields": FIELDS, "groups": GROUPS, "max_bytes": MAX_CSV_BYTES, "max_rows": MAX_ROWS,
-                "mode": "local_plaintext", "encryption_connected": False}
+    def schema(dataset: str | None = None):
+        current = schema_for(dataset)
+        return {"fields": current.fields, "groups": current.groups, "max_bytes": MAX_CSV_BYTES, "max_rows": MAX_ROWS,
+                "mode": "local_plaintext", "encryption_connected": False,
+                "dataset": {"key": current.key, "name": current.mode.name, "title": current.mode.title,
+                            "count": len(current.fields)},
+                "datasets": [{"key": item.key, "name": item.mode.name, "title": item.mode.title,
+                              "count": len(item.fields)} for item in SCHEMAS.values()]}
 
     @app.get("/api/sample")
-    def sample():
-        return FileResponse(ROOT / "data" / "dataset-sample.csv", media_type="text/csv", filename="veil-synthetic-sample.csv")
+    def sample(dataset: str | None = None):
+        current = schema_for(dataset)
+        name = "dataset-sample.csv" if current.key == DEFAULT_MODE.key else f"dataset-sample-{current.key}.csv"
+        return FileResponse(ROOT / "data" / name, media_type="text/csv", filename=f"veil-synthetic-{current.key}-sample.csv")
 
     @app.get("/api/status")
-    def status():
-        return active_status()
+    def status(dataset: str | None = None):
+        return active_status(schema_for(dataset))
 
     @app.post("/api/inspect")
     async def inspect(request: Request):
         data = await body(request)
+        current = schema_for(data.get("dataset"))
         columns, rows = parse_csv(data.get("csv_text"))
         by_lower = {column.lower(): column for column in columns}
         # 원본 행은 돌려주지 않는다. 화면에 필요한 것은 열 이름과 행 수뿐이다.
         return {"columns": columns, "row_count": len(rows),
-                "mapping": {key: by_lower.get(key, "") for key in KEYS}}
+                "mapping": {key: by_lower.get(key.lower(), "") for key in current.keys}}
 
     @app.post("/api/preview")
     async def preview(request: Request):
         data = await body(request)
+        current = schema_for(data.get("dataset"))
+        keys = current.keys
         columns, rows = parse_csv(data.get("csv_text"))
         name, mapping = data.get("name"), data.get("mapping")
         # 이름 오류는 field "name" 으로 알려 화면이 1단계의 이름 칸을 가리키게 한다.
@@ -380,20 +459,20 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
         if any(ord(char) < 32 for char in name.strip()):
             raise InputError("데이터셋 이름을 확인해 주세요.", issues=[
                 {"row": None, "field": "name", "message": "탭이나 줄바꿈 같은 제어 문자는 쓸 수 없습니다."}])
-        if not isinstance(mapping, dict) or set(mapping) != set(KEYS):
-            raise InputError("의료 속성 13개에 대응하는 열을 모두 연결해 주세요.")
-        if any(not isinstance(mapping[key], str) or mapping[key] not in columns for key in KEYS):
-            raise InputError("의료 속성 13개에 대응하는 열을 모두 연결해 주세요.")
-        if len(set(mapping.values())) != len(KEYS):
+        if not isinstance(mapping, dict) or set(mapping) != set(keys):
+            raise InputError(f"의료 속성 {len(keys)}개에 대응하는 열을 모두 연결해 주세요.")
+        if any(not isinstance(mapping[key], str) or mapping[key] not in columns for key in keys):
+            raise InputError(f"의료 속성 {len(keys)}개에 대응하는 열을 모두 연결해 주세요.")
+        if len(set(mapping.values())) != len(keys):
             raise InputError("하나의 원본 열을 두 속성에 연결할 수 없습니다.")
         # Outcome labels must not accidentally become medical features. 어느 속성에 연결했는지 알려 준다.
-        blocked = [key for key in KEYS if mapping[key].lower() in BLOCKED_COLUMNS]
+        blocked = [key for key in keys if mapping[key].lower() in BLOCKED_COLUMNS]
         if blocked:
             raise InputError("정답 레이블·식별자 열은 의료 속성에 연결할 수 없습니다.", issues=[
                 {"row": None, "field": key, "message": f"{mapping[key]} 열은 연결할 수 없습니다."} for key in blocked])
         normalized, issues = [], []
         for number, row in rows:
-            clean, errors = normalize_row({key: row[source] for key, source in mapping.items()}, number)
+            clean, errors = normalize_row({key: row[source] for key, source in mapping.items()}, number, current)
             normalized.append(clean)
             issues.extend(errors)
         if issues:
@@ -408,7 +487,8 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
                     del previews[key]
             while len(previews) >= MAX_PREVIEWS:
                 previews.popitem(last=False)
-            previews[token_id] = {"created": now, "name": name.strip(), "rows": normalized, "registered": None}
+            previews[token_id] = {"created": now, "name": name.strip(), "rows": normalized, "registered": None,
+                                  "dataset": current.key}
         ignored = [column for column in columns if column not in mapping.values()]
         # sample_lines: 미리보기 행의 스프레드시트 행 번호(머리글이 1행). 오류 목록의 "N행"과 같은 기준이다.
         return {"preview_id": token_id, "records": len(normalized), "missing_cells": missing,
@@ -429,13 +509,16 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
                 entry = previews.get(preview_id)
                 if entry is None or time.monotonic() - entry["created"] > PREVIEW_SECONDS:
                     raise InputError("검증 결과가 만료되었습니다. 2단계에서 전체 행 검증을 다시 눌러 주세요.", status=410)
+            current = SCHEMAS[entry["dataset"]]
+            if data.get("dataset") not in (None, current.key):
+                raise InputError("검증한 데이터셋 모드와 등록하려는 모드가 다릅니다. CSV를 다시 검증해 주세요.", status=409)
             if entry["registered"]:
-                active = remote("GET", "/v1/meta").get("active")
+                active = fetch_active(current)
                 if not active or active["dataset_id"] != entry["registered"]["active"]["dataset_id"]:
                     raise InputError("다른 등록본이 활성화되었습니다. CSV를 다시 검증해 주세요.", status=409)
                 return entry["registered"]
-            frame = _frame(entry["rows"])
-            transformer = pipeline.make_preprocessor()
+            frame = _frame(entry["rows"], current)
+            transformer = pipeline.make_preprocessor(current.key)
             encoded = np.asarray(transformer.fit_transform(frame), dtype=np.float64)
             dimension = 1 << (encoded.shape[1] - 1).bit_length()
             vectors = pipeline.pad_and_normalize(encoded, dimension)
@@ -450,15 +533,16 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
                 joblib.dump(transformer, transformer_path)
                 digest = hashlib.sha256(transformer_path.read_bytes()).hexdigest()
                 ids = [f"R{i:06d}" for i in range(1, len(vectors) + 1)]
-                metadata = {"dataset_id": dataset_id, "name": entry["name"], "scheme": "plaintext",
+                spec = pipeline.DATASETS[current.key]
+                metadata = {"dataset_id": dataset_id, "name": entry["name"], "mode": current.key, "scheme": "plaintext",
                             "transformer_hash": digest, "records": len(vectors), "dimension": dimension,
-                            "numeric_columns": pipeline.NUMERIC_COLUMNS,
-                            "categorical_columns": pipeline.CATEGORICAL_COLUMNS,
+                            "numeric_columns": spec["numeric"],
+                            "categorical_columns": spec["categorical"],
                             "encoded_dimension": int(encoded.shape[1])}
                 (snapshot / "manifest.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
                 # This contains row positions only. No CSV or clinical attributes are persisted.
                 (snapshot / "row-map.json").write_text(json.dumps({record_id: i + 1 for i, record_id in enumerate(ids)}), encoding="utf-8")
-                payload = {key: metadata[key] for key in ("dataset_id", "name", "scheme", "transformer_hash", "records", "dimension")}
+                payload = {key: metadata[key] for key in ("dataset_id", "name", "mode", "scheme", "transformer_hash", "records", "dimension")}
                 payload.update(ids=ids, vectors=vectors.tolist())
                 try:
                     active = remote("POST", "/v1/datasets", payload)["active"]
@@ -468,10 +552,10 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
                     # A timeout/invalid response may precede a delayed commit. An older
                     # meta snapshot does not prove this request will never activate.
                     keep = isinstance(exc, AmbiguousDelivery)
-                    current = current_active()
-                    if not current or current["dataset_id"] != dataset_id:
+                    now_active = current_active(current)
+                    if not now_active or now_active["dataset_id"] != dataset_id:
                         raise
-                    active = current
+                    active = now_active
                 keep = True
             finally:
                 if not keep:
@@ -480,13 +564,13 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
             rows = f"{len(vectors):,}행"
             result = {"active": active, "stages": [
                 {"label": "CSV 검증", "status": "done", "say": f"{rows}을 모두 검증했어요",
-                 "detail": f"{len(KEYS)}개 의료 속성"},
+                 "detail": f"{current.mode.name} · {len(current.keys)}개 의료 속성"},
                 {"label": "일괄 인코딩", "status": "done", "say": f"{rows}을 {dimension}차원 벡터로 한 번에 바꿨어요",
                  "detail": "L2 정규화"},
                 {"label": "CKKS 암호화", "status": "not_connected", "say": "CKKS 암호화는 아직 연결 전이라 건너뛰었어요",
                  "detail": "평문 테스트로 등록"},
-                {"label": "수신 서버 등록", "status": "done", "say": "로컬 수신 서버에 새 등록본으로 올렸어요",
-                 "detail": "새 등록본 활성화 · 이전 등록본 보관"},
+                {"label": "수신 서버 등록", "status": "done", "say": f"로컬 수신 서버에 {current.mode.name} 새 등록본으로 올렸어요",
+                 "detail": f"{current.mode.name} 모드의 새 등록본 활성화 · 이전 등록본 보관 · 다른 모드는 그대로"},
             ]}
             with preview_lock:
                 entry["registered"] = result
@@ -501,28 +585,30 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
             raise InputError("인코딩 또는 저장에 실패했습니다. CSV와 로컬 폴더 상태를 확인해 주세요.", status=500) from None
 
     def query(data):
+        current = schema_for(data.get("dataset"))
+        keys = current.keys
         dataset_id = data.get("dataset_id")
         try:
             if str(uuid.UUID(str(dataset_id))) != dataset_id:
                 raise ValueError()
         except (ValueError, AttributeError):
             raise InputError("등록본 ID가 올바르지 않습니다.") from None
-        active = remote("GET", "/v1/meta").get("active")
+        active = fetch_active(current)
         if not active or active["dataset_id"] != dataset_id:
             raise InputError("현재 등록본이 바뀌었습니다. 현재 등록본을 다시 확인해 주세요.", status=409, code="dataset_changed")
         values = data.get("values")
-        if not isinstance(values, dict) or set(values) != set(KEYS):
-            raise InputError(f"질의에 의료 속성 {len(KEYS)}개가 필요합니다.")
-        normalized, issues = normalize_row(values, None)  # 질의는 한 건이라 행 번호가 없다
+        if not isinstance(values, dict) or set(values) != set(keys):
+            raise InputError(f"질의에 의료 속성 {len(keys)}개가 필요합니다.")
+        normalized, issues = normalize_row(values, None, current)  # 질의는 한 건이라 행 번호가 없다
         if issues:
             raise InputError("검색 입력값을 확인해 주세요.", issues=issues)
         top_k = data.get("top_k", 5)
         if type(top_k) is not int or top_k not in (3, 5, 10):
             raise InputError("결과 개수는 3, 5, 10 중에서 선택해 주세요.")
-        transformer, digest = load_transformer(dataset_id, active["transformer_hash"])
-        known = known_categories(transformer)
+        transformer, digest = load_transformer(dataset_id, active["transformer_hash"], current)
+        known = known_categories(transformer, current)
         # 모르는 범주는 원-핫 인코더가 조용히 0으로 바꾸므로 여기서 먼저 거절한다.
-        unknown = [column for column in pipeline.CATEGORICAL_COLUMNS
+        unknown = [column for column in current.categorical
                    if (MISSING if normalized[column] is None else normalized[column]) not in known[column]]
         if unknown:
             raise InputError("등록본에 없는 범주로는 검색할 수 없습니다.", issues=[
@@ -531,7 +617,7 @@ def create_app(data_dir: Path | None = None, receiver_url: str | None = None,
                  else "이 등록본에 없는 값입니다. 다른 값을 선택해 주세요."}
                 for column in unknown])
         try:
-            encoded = transformer.transform(_frame([normalized]))
+            encoded = transformer.transform(_frame([normalized], current))
             vector = pipeline.pad_and_normalize(np.asarray(encoded, dtype=np.float64), active["dimension"])[0].tolist()
         except (ValueError, RuntimeError):
             raise InputError("질의를 벡터로 바꾸지 못했습니다. CSV를 다시 등록해 주세요.", status=409) from None

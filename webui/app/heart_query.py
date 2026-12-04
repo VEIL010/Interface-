@@ -1,4 +1,9 @@
-"""13개 의료 속성 질의: 입력 검증 → 벡터화 → Medical-Search-API 호출.
+"""의료 속성 질의: 입력 검증 → 벡터화 → Medical-Search-API(또는 로컬 CKKS) 호출.
+
+데이터셋 모드(modes.py)에 따라 입력란 · 전처리기 · 검색 DB 가 달라진다.
+    heart     13개 속성 → 32D · 평문(검색 API dataset=heart) 또는 CKKS(로컬 Go Client)
+    diabetes  15개 속성 → 64D · 평문(검색 API dataset=diabetes)
+
 
 이 서버는 의료기관(클라이언트) 역할이다. 원본 속성은 여기서 벡터로 바꾸고,
 검색 서버에는 벡터만 보낸다. 지금은 평문 기준 검색(scheme=plaintext)만 연결되어 있다.
@@ -6,7 +11,8 @@
 환경 변수
     VEIL_SEARCH_API_URL   Medical-Search-API 주소 (예: http://127.0.0.1:8200). 없으면 검색을 켜지 않는다.
     VEIL_SEARCH_API_KEY   API 가 키를 요구할 때 X-API-Key 로 보낸다.
-    VEIL_PIPELINE_DIR     Medical-Data-Pipeline 산출물 폴더. 기본값은 webui/.pipeline-data.
+    VEIL_PIPELINE_DIR     heart 산출물 폴더. 기본값은 webui/.pipeline-data.
+    VEIL_DIABETES_PIPELINE_DIR  diabetes 산출물 폴더. 기본값은 webui/.pipeline-data-diabetes.
 
 preprocessor.joblib 은 pickle 이다. 팀이 직접 만든 파일만 둔다.
 """
@@ -22,8 +28,12 @@ from pathlib import Path
 
 import httpx
 
+from . import modes
 from .backend import ACTOR_LABEL, STAGES, STATUS_LABEL
-from .heart_fields import FIELDS
+from .heart_fields import FIELDS  # noqa: F401  (heart 입력란 · 기존 import 호환)
+
+PLAINTEXT = "plaintext"
+CKKS = "ckks-hec3"
 
 DEFAULT_PIPELINE_DIR = Path(__file__).resolve().parents[1] / ".pipeline-data"
 TOP_K_OPTIONS = (3, 5, 10)
@@ -45,20 +55,44 @@ def api_url() -> str | None:
     return url or None
 
 
-def pipeline_dir() -> Path:
-    return Path(os.environ.get("VEIL_PIPELINE_DIR") or DEFAULT_PIPELINE_DIR)
+def _mode(mode) -> modes.Mode:
+    return mode if isinstance(mode, modes.Mode) else modes.get(mode)
 
 
-def enabled() -> bool:
-    """검색 서버 주소와 전처리기가 둘 다 있어야 검색을 켠다."""
-    folder = pipeline_dir()
-    return bool(api_url()) and (folder / "preprocessor.joblib").is_file() and (folder / "metadata.json").is_file()
+def pipeline_dir(mode=None) -> Path:
+    return _mode(mode).pipeline_dir()
+
+
+def preprocessor_ready(mode=None) -> bool:
+    folder = pipeline_dir(mode)
+    return (folder / "preprocessor.joblib").is_file() and (folder / "metadata.json").is_file()
+
+
+def ckks_ready(mode=None) -> bool:
+    if not _mode(mode).ckks:
+        return False
+    from . import ckks_bridge
+    return ckks_bridge.readiness()[0]
+
+
+def plaintext_ready(mode=None) -> bool:
+    return bool(api_url()) and preprocessor_ready(mode)
+
+
+def enabled(mode=None) -> bool:
+    """이 모드로 실제 검색을 할 수 있는지: 평문(검색 API + 전처리기) 또는 CKKS(heart 로컬 세션)."""
+    return plaintext_ready(mode) or ckks_ready(mode)
+
+
+def default_scheme(mode=None) -> str:
+    """평문 검색 API 가 있으면 평문이 기본. 없고 CKKS 세션만 있으면 CKKS."""
+    return PLAINTEXT if plaintext_ready(mode) or not ckks_ready(mode) else CKKS
 
 
 # ───────────────────────── 입력 검증 ─────────────────────────
 
 
-def parse(data: dict) -> tuple[dict[str, str], dict, int, dict[str, str]]:
+def parse(data: dict, mode=None) -> tuple[dict[str, str], dict, int, dict[str, str]]:
     """(화면에 되돌려 줄 값, 검증된 값, top_k, 필드별 오류)를 돌려준다.
 
     검증된 값에서 수치형은 float, 범주형은 선택한 옵션 값(str)이고, 비워 둔 선택 입력은 None 이다.
@@ -67,9 +101,11 @@ def parse(data: dict) -> tuple[dict[str, str], dict, int, dict[str, str]]:
     values: dict = {}
     errors: dict[str, str] = {}
 
-    for field in FIELDS:
+    mode = _mode(mode)
+    for field in mode.fields:
         key = field["key"]
-        text = str(data.get(key, "") or "").strip()
+        raw = data.get(key)
+        text = "" if raw is None else str(raw).strip()  # 숫자 0 도 값이다
         form[key] = text
         if not text:
             if field["required"]:
@@ -102,14 +138,21 @@ def parse(data: dict) -> tuple[dict[str, str], dict, int, dict[str, str]]:
     if top_k not in TOP_K_OPTIONS:
         errors["top_k"] = "결과 개수를 선택하세요."
         top_k = DEFAULT_TOP_K
+    scheme = str(data.get("scheme") or default_scheme(mode)).strip()
+    if scheme not in (PLAINTEXT, CKKS):
+        errors["scheme"] = "검색 방식을 선택하세요."
+    elif scheme == CKKS and not mode.ckks:
+        errors["scheme"] = f"{mode.name} 모드는 아직 CKKS 암호화 검색을 지원하지 않습니다."
+    form["scheme"] = scheme
+    form["dataset"] = mode.key
     return form, values, top_k, errors
 
 
 # ───────────────────────── 벡터화 ─────────────────────────
 
 
-@lru_cache(maxsize=1)
-def _preprocessor(folder: str):
+@lru_cache(maxsize=4)
+def _preprocessor(folder: str, keys: tuple[str, ...] = tuple(f["key"] for f in FIELDS)):
     import joblib  # 검색을 켠 경우에만 필요하다
 
     path = Path(folder)
@@ -117,7 +160,7 @@ def _preprocessor(folder: str):
     transformer = joblib.load(path / "preprocessor.joblib")
     numeric = list(metadata["numeric_columns"])
     categorical = list(metadata["categorical_columns"])
-    if sorted(numeric + categorical) != sorted(field["key"] for field in FIELDS):
+    if sorted(numeric + categorical) != sorted(keys):
         raise RuntimeError("전처리기의 입력 열과 화면의 입력란이 다릅니다.")
     encoder = transformer.named_transformers_["categorical"].named_steps["encode"]
     categories = {column: list(cats) for column, cats in zip(categorical, encoder.categories_)}
@@ -134,7 +177,12 @@ def _preprocessor(folder: str):
     return transformer, numeric, categorical, categories, int(metadata["padded_dimension"])
 
 
-def warm_up() -> None:
+def _load(mode):
+    mode = _mode(mode)
+    return _preprocessor(str(pipeline_dir(mode)), tuple(f["key"] for f in mode.fields))
+
+
+def warm_up(mode=None) -> None:
     """전처리기 적재 · 라이브러리 import · 첫 변환 준비를 미리 끝낸다 (처음 한 번만 오래 걸린다).
 
     B·D 화면은 질의 한 건의 전처리 시간을 보여 주므로, 이 한 번뿐인 비용은 측정에서 뺀다.
@@ -143,13 +191,13 @@ def warm_up() -> None:
     import numpy  # noqa: F401  vectorize() 가 쓰는 라이브러리
     import pandas  # noqa: F401
 
-    _preprocessor(str(pipeline_dir()))
+    _load(mode)
 
 
-def dimension() -> int | None:
+def dimension(mode=None) -> int | None:
     """등록 벡터 차원 (metadata.json 의 padded_dimension). 읽지 못하면 None."""
     try:
-        metadata = json.loads((pipeline_dir() / "metadata.json").read_text(encoding="utf-8"))
+        metadata = json.loads((pipeline_dir(mode) / "metadata.json").read_text(encoding="utf-8"))
         return int(metadata["padded_dimension"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -163,6 +211,11 @@ def _category(column: str, value: str | None, known: list[str]) -> str:
     """
     if value is None:
         return MISSING
+    if value in known:
+        return value
+    if value == "None" and MISSING in known:
+        # diabetes 의 '검사 안 함(None)' 은 pandas 가 결측으로 읽어 __MISSING__ 범주로 학습된다
+        return MISSING
     for candidate in known:
         try:
             if float(candidate) == float(value):
@@ -172,12 +225,12 @@ def _category(column: str, value: str | None, known: list[str]) -> str:
     raise RuntimeError(f"전처리기가 모르는 범주입니다: {column}")
 
 
-def vectorize(values: dict) -> list[float]:
+def vectorize(values: dict, mode=None) -> list[float]:
     """파이프라인과 같은 순서로 변환한다: 결측 대체·스케일·원-핫 → 0 채움 → L2 정규화."""
     import numpy as np
     import pandas as pd
 
-    transformer, numeric, categorical, categories, dimension = _preprocessor(str(pipeline_dir()))
+    transformer, numeric, categorical, categories, dimension = _load(mode)
     row = {column: (math.nan if values[column] is None else float(values[column])) for column in numeric}
     row.update({column: _category(column, values[column], categories[column]) for column in categorical})
     frame = pd.DataFrame([row], columns=numeric + categorical)
@@ -222,7 +275,21 @@ def _non_negative(value) -> float | None:
     return number if math.isfinite(number) and number >= 0 else None
 
 
-def search(vector: list[float], top_k: int) -> dict:
+def search(vector: list[float], top_k: int, scheme: str = PLAINTEXT, dataset: str | None = None) -> dict:
+    """scheme=plaintext 는 검색 API(dataset 으로 DB 선택), ckks-hec3 는 로컬 CKKS Client(heart 만)."""
+    if scheme == CKKS:
+        if dataset not in (None, "heart"):
+            raise SearchUnavailable("CKKS 암호화 검색은 심장질환 모드만 지원합니다.")
+        from . import ckks_bridge
+        try:
+            result = ckks_bridge.search(vector, top_k)
+        except ckks_bridge.BridgeError as exc:
+            # 선택한 CKKS 가 실패해도 평문으로 바꾸지 않는다
+            raise SearchUnavailable(str(exc)) from exc
+        return {**result, "dataset": "Heart CKKS session", "server_ms": None,
+                "round_trip_ms": result["elapsed_ms"], "request_bytes": None, "response_bytes": None}
+    if scheme != PLAINTEXT:
+        raise SearchUnavailable("지원하지 않는 검색 방식입니다.")
     url = api_url()
     if url is None:
         raise SearchUnavailable("검색 API 주소가 설정되지 않았습니다.")
@@ -231,7 +298,8 @@ def search(vector: list[float], top_k: int) -> dict:
             started = time.perf_counter()
             response = client.post(
                 f"{url}/v1/search",
-                json={"scheme": "plaintext", "vector": vector, "top_k": top_k},
+                json={"scheme": "plaintext", "vector": vector, "top_k": top_k,
+                      **({"dataset": dataset} if dataset else {})},
                 headers=_headers(),
             )
             round_trip_ms = (time.perf_counter() - started) * 1000
@@ -244,6 +312,15 @@ def search(vector: list[float], top_k: int) -> dict:
             code = None
         if code in ("dataset_changed", "dataset_reference_required", "dataset_mismatch"):
             raise SearchUnavailable("CSV로 새 DB가 등록되었습니다. 상단 또는 하단의 ‘등록 DB 검색’에서 등록본에 맞는 전처리기로 검색해 주세요.")
+    if response.status_code == 404 and dataset:
+        raise SearchUnavailable(f"검색 API에 {dataset} DB가 적재되어 있지 않습니다. API를 VEIL_EXTRA_DATA_DIRS로 함께 실행했는지 확인해 주세요.")
+    if response.status_code == 422 and dataset:
+        try:
+            fields = response.json().get("error", {}).get("fields") or []
+        except (ValueError, AttributeError):
+            fields = []
+        if any(f.get("field") == "dataset" for f in fields if isinstance(f, dict)):
+            raise SearchUnavailable("검색 API가 데이터셋 선택(dataset)을 지원하지 않는 버전입니다. Medical-Search-API를 업데이트해 주세요.")
     if response.status_code != 200:
         raise SearchUnavailable(f"검색 서버가 요청을 처리하지 못했습니다 (HTTP {response.status_code}).")
     try:
@@ -275,7 +352,7 @@ _meta_cache: dict[tuple, tuple[float, dict | None]] = {}
 _meta_lock = threading.Lock()
 
 
-def dataset_info() -> dict | None:
+def dataset_info(mode=None) -> dict | None:
     """검색 API 의 등록 DB 정보 {name, records, dimension}. 닿지 않거나 형식이 다르면 None.
 
     화면(D 의 머리, B 의 등록 DB)에만 쓴다. 검색 자체에는 필요 없다.
@@ -284,13 +361,14 @@ def dataset_info() -> dict | None:
     url = api_url()
     if url is None:
         return None
-    key = (url, os.environ.get("VEIL_SEARCH_API_KEY", ""))
+    name = _mode(mode).key
+    key = (url, os.environ.get("VEIL_SEARCH_API_KEY", ""), name)
     if transport is None:
         with _meta_lock:
             cached = _meta_cache.get(key)
         if cached and cached[0] > time.monotonic():
             return cached[1]
-    info = _fetch_dataset_info(url)
+    info = _fetch_dataset_info(url, name)
     if transport is None:
         ttl = _META_TTL_SECONDS if info else _META_FAILURE_TTL_SECONDS
         with _meta_lock:
@@ -298,13 +376,23 @@ def dataset_info() -> dict | None:
     return info
 
 
-def _fetch_dataset_info(url: str) -> dict | None:
+def _fetch_dataset_info(url: str, name: str = "heart") -> dict | None:
+    """/v1/meta 의 datasets 목록에서 이 모드의 DB 를 찾는다. 목록이 없는 이전 API 면 기본 DB(dataset)를 쓴다."""
     try:
         with _client(META_TIMEOUT_SECONDS) as client:
             response = client.get(f"{url}/v1/meta", headers=_headers())
         if response.status_code != 200:
             return None
-        dataset = response.json()["dataset"]
+        body = response.json()
+        listed = body.get("datasets")
+        if isinstance(listed, list):
+            dataset = next((d for d in listed if isinstance(d, dict) and d.get("name") == name), None)
+            if dataset is None:
+                return None
+        else:
+            dataset = body["dataset"]
+            if name != "heart" and dataset.get("name") != name:
+                return None
         return {"name": str(dataset["name"]), "records": int(dataset["records"]), "dimension": int(dataset["dimension"])}
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -321,7 +409,7 @@ def _display(field: dict, value) -> str:
     return format(value, "g")
 
 
-def present(form: dict[str, str], values: dict, top_k: int, found: dict) -> dict:
+def present(form: dict[str, str], values: dict, top_k: int, found: dict, mode=None) -> dict:
     """A 화면의 결과 조각(_results.html)이 그리는 모양으로 맞춘다."""
     return {
         "top_k": top_k,
@@ -336,9 +424,11 @@ def present(form: dict[str, str], values: dict, top_k: int, found: dict) -> dict
                     "text": _display(field, values[field["key"]]),
                     "unit": field["unit"] if values[field["key"]] is not None else "",
                 }
-                for field in FIELDS
+                for field in _mode(mode).fields
             ]
         },
+        "scheme": CKKS if found.get("encrypted") else PLAINTEXT,
+        "dataset_key": _mode(mode).key,
         "results": [
             {
                 "rank": hit["rank"],
@@ -359,7 +449,7 @@ SEARCH_API_BACKEND = {
     "label": "평문 검색 · Medical-Search-API",
     "note": (
         "CKKS 암호화와 HE-C³ 매칭은 아직 연결되지 않았습니다. "
-        "13개 의료 속성을 이 서버에서 벡터로 바꾼 뒤 Medical-Search-API에서 평문 코사인 유사도로 검색합니다."
+        "의료 속성을 이 서버에서 벡터로 바꾼 뒤 Medical-Search-API에서 평문 코사인 유사도로 검색합니다."
     ),
 }
 
@@ -374,7 +464,7 @@ _SEARCH_API_STATUS = {
     "topk": "substituted",
 }
 _SEARCH_API_DETAIL = {
-    "preprocess": "13개 의료 속성 · 저장된 전처리기 · L2 정규화",
+    "preprocess": "{count}개 의료 속성 · 저장된 전처리기 · {dim}D L2 정규화",
     "match": "Medical-Search-API 평문 코사인 유사도로 대체 (HE-C³ 미연결)",
     "topk": "검색 서버가 평문 점수로 골라 돌려줌 · 시간은 매칭에 포함",
 }
@@ -391,12 +481,15 @@ def _size_text(size: int) -> str:
     return f"{size} B" if size < 1024 else f"{size / 1024:.1f} KB"
 
 
-def with_pipeline(result: dict, vector: list[float], found: dict, preprocess_ms: float) -> dict:
+def with_pipeline(result: dict, vector: list[float], found: dict, preprocess_ms: float, mode=None) -> dict:
     """present() 결과에 B·D 화면이 그리는 값(단계 상태 · 측정 시간 · 질의 벡터)을 더한다.
 
     합성 데모(backend.search)와 같은 모양이라 B·D 의 결과 조각을 그대로 쓴다. 측정값은 셋이다:
     전처리(이 서버) · 매칭(검색 API 가 보고한 계산 시간, 없으면 요청 왕복) · 요청 왕복(전송 포함).
     """
+    mode = _mode(mode)
+    if found.get("encrypted"):
+        return _with_ckks_pipeline(result, vector, found, preprocess_ms, mode)
     server_ms = found.get("server_ms")
     round_trip_ms = found.get("round_trip_ms")
     match_ms = server_ms if server_ms is not None else round_trip_ms
@@ -405,7 +498,7 @@ def with_pipeline(result: dict, vector: list[float], found: dict, preprocess_ms:
     for key, actor, label, detail in STAGES:
         status = _SEARCH_API_STATUS[key]
         ms = measured.get(key)
-        detail = _SEARCH_API_DETAIL.get(key, detail)
+        detail = _SEARCH_API_DETAIL.get(key, detail).format(count=mode.field_count, dim=len(vector))
         if key == "match" and server_ms is None and ms is not None:
             # 검색 API 가 계산 시간을 보고하지 않으면 전송까지 포함한 왕복 시간이라는 것을 그 자리에서 밝힌다
             detail += " · 서버 계산 시간 미보고 → 요청 왕복(전송 포함)"
@@ -455,109 +548,41 @@ def with_pipeline(result: dict, vector: list[float], found: dict, preprocess_ms:
         ),
     }
 
-# CYPERCARE_CKKS_INTEGRATION_V2: local trusted Python backend is the CKKS key-holding client.
-_cypercare_original_enabled = enabled
-_cypercare_original_parse = parse
-_cypercare_original_search = search
-_cypercare_original_present = present
 
-
-def default_scheme() -> str:
-    # Preserve existing plaintext workflow if its API is explicitly configured.
-    if api_url():
-        return "plaintext"
-    from . import ckks_bridge
-    return "ckks-hec3" if ckks_bridge.readiness()[0] else "plaintext"
-
-
-def enabled() -> bool:
-    # Keep original plaintext availability, and enable the 13-field UI for
-    # a valid local CKKS session even when the plaintext API is not configured.
-    if _cypercare_original_enabled():
-        return True
-    from . import ckks_bridge
-    return ckks_bridge.readiness()[0]
-
-
-def parse(data: dict):
-    form, values, top_k, errors = _cypercare_original_parse(data)
-    scheme = str(data.get("scheme") or default_scheme()).strip()
-    if scheme not in ("plaintext", "ckks-hec3"):
-        errors["scheme"] = "검색 방식을 선택하세요."
-    form["scheme"] = scheme
-    return form, values, top_k, errors
-
-
-def search(vector: list[float], top_k: int, scheme: str = "plaintext") -> dict:
-    if scheme == "plaintext":
-        return _cypercare_original_search(vector, top_k)
-    if scheme != "ckks-hec3":
-        raise SearchUnavailable("지원하지 않는 검색 방식입니다.")
-    from . import ckks_bridge
-    try:
-        result = ckks_bridge.search(vector, top_k)
-    except ckks_bridge.BridgeError as exc:
-        # Explicit CKKS failure: NEVER silently fall back to plaintext.
-        raise SearchUnavailable(str(exc)) from exc
-    return {
-        **result, "dataset": "Heart CKKS session", "server_ms": None,
-        "round_trip_ms": result["elapsed_ms"],
-        "request_bytes": None, "response_bytes": None,
+def _with_ckks_pipeline(result: dict, vector: list[float], found: dict, preprocess_ms: float, mode) -> dict:
+    """로컬 CKKS Client/Server 경로. Go Client 전체 실행 시간만 잰다 (단계별 시간은 따로 재지 않는다)."""
+    cli_ms = float(found["elapsed_ms"])
+    stage_details = {
+        "preprocess": f"{mode.field_count}개 의료 속성 → 저장된 전처리기 → {len(vector)}D L2 정규화",
+        "encrypt": "로컬 Go Client: CKKS 질의 암호화 · 별도 시간 미측정",
+        "expand": "CKKS 평가 서버: 암호문 확장 · 별도 시간 미측정",
+        "match": "CKKS 평가 서버: HE-Cossim · 별도 시간 미측정",
+        "decrypt": "로컬 Go Client: 점수 복호화 · 별도 시간 미측정",
+        "topk": "로컬 Go Client: Top-K 정렬 · 별도 시간 미측정",
     }
-
-
-def present(form, values, top_k, found):
-    result = _cypercare_original_present(form, values, top_k, found)
-    result["scheme"] = "ckks-hec3" if found.get("encrypted") else "plaintext"
-    return result
-
-
-if "with_pipeline" in globals():
-    _cypercare_original_with_pipeline = with_pipeline
-
-    def with_pipeline(result, vector, found, preprocess_ms):
-        if not found.get("encrypted"):
-            return _cypercare_original_with_pipeline(result, vector, found, preprocess_ms)
-        # The local bridge measures the WHOLE Go subprocess. It does NOT
-        # separately measure server-side HE, encryption, network or decryption.
-        cli_ms = float(found["elapsed_ms"])
-        stage_details = {
-            "preprocess": "13개 의료 속성 → 저장된 Heart 전처리기 → 32D L2 정규화",
-            "encrypt": "로컬 Go Client: CKKS 질의 암호화 · 별도 시간 미측정",
-            "expand": "CKKS 평가 서버: 암호문 확장 · 별도 시간 미측정",
-            "match": "CKKS 평가 서버: HE-Cossim · 별도 시간 미측정",
-            "decrypt": "로컬 Go Client: 점수 복호화 · 별도 시간 미측정",
-            "topk": "로컬 Go Client: Top-K 정렬 · 별도 시간 미측정",
-        }
-        stages = []
-        for key, actor, label, _detail in STAGES:
-            ms = preprocess_ms if key == "preprocess" else None
-            stages.append({
-                "key": key, "actor": actor, "actor_label": ACTOR_LABEL[actor],
-                "label": label, "detail": stage_details[key], "status": "done",
-                "status_label": STATUS_LABEL["done"], "ms": ms,
-                "ms_text": f"{ms:.2f} ms" if ms is not None else None,
-            })
+    stages = []
+    for key, actor, label, _detail in STAGES:
+        ms = preprocess_ms if key == "preprocess" else None
         stages.append({
-            "key": "ckks_cli_total", "actor": "client", "actor_label": "로컬 Go Client",
-            "label": "CKKS 전체 실행", "detail": "질의 암호화·HTTP 왕복·HE 계산·복호화·Top-K 포함",
-            "status": "done", "status_label": STATUS_LABEL["done"],
-            "ms": cli_ms, "ms_text": f"{cli_ms:.2f} ms",
+            "key": key, "actor": actor, "actor_label": ACTOR_LABEL[actor],
+            "label": label, "detail": stage_details[key], "status": "done",
+            "status_label": STATUS_LABEL["done"], "ms": ms, "ms_text": _ms_text(ms),
         })
-        total = preprocess_ms + cli_ms
-        return {
-            **result, "method": "he_c3", "method_label": "CKKS · HE-Cossim",
-            "all_connected": True,
-            "backend": {"mode": "ckks-local-cli", "encrypted": True,
-                "label": "CKKS Client/Server (로컬)", "note": "실제 CKKS 검색; 개별 단계 시간은 미측정"},
-            "dataset": {"name": "Heart CKKS session", "records": found["searched"]},
-            "query": {**result["query"], "vector": vector,
-                      "vector_text": [f"{x:.3f}" for x in vector], "dim": len(vector)},
-            "pipeline": stages,
-            "timing": {"total_ms": total, "total_text": f"{total:.2f} ms",
-                       "server_measured": False, "round_trip_ms": cli_ms,
-                       "round_trip_text": f"{cli_ms:.2f} ms",
-                       "end_to_end_ms": total, "end_to_end_text": f"{total:.2f} ms",
-                       "time_kind": "local_cli_wall_time"},
-            "transfer": None,
-        }
+    stages.append({
+        "key": "ckks_cli_total", "actor": "client", "actor_label": "로컬 Go Client",
+        "label": "CKKS 전체 실행", "detail": "질의 암호화·HTTP 왕복·HE 계산·복호화·Top-K 포함",
+        "status": "done", "status_label": STATUS_LABEL["done"], "ms": cli_ms, "ms_text": _ms_text(cli_ms),
+    })
+    total = preprocess_ms + cli_ms
+    return {
+        **result, "method": "he_c3", "method_label": "CKKS · HE-Cossim", "all_connected": True,
+        "backend": {"mode": "ckks-local-cli", "encrypted": True, "label": "CKKS Client/Server (로컬)",
+                    "note": "실제 CKKS 검색; 개별 단계 시간은 미측정"},
+        "dataset": {"name": "Heart CKKS session", "records": found["searched"]},
+        "query": {**result["query"], "vector": vector, "vector_text": [f"{x:.3f}" for x in vector], "dim": len(vector)},
+        "pipeline": stages,
+        "timing": {"total_ms": total, "total_text": _ms_text(total), "server_measured": False,
+                   "round_trip_ms": cli_ms, "round_trip_text": _ms_text(cli_ms),
+                   "end_to_end_ms": total, "end_to_end_text": _ms_text(total), "time_kind": "local_cli_wall_time"},
+        "transfer": None,
+    }

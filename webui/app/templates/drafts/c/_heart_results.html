@@ -36,13 +36,13 @@
       <ol class="stages" role="list">
         <li class="stage stage--done">
           <span class="stage__node"><span class="heart-node heart-node--done" aria-hidden="true">✓</span></span>
-          <div class="stage__main"><p class="stage__say">13개 의료 특징을 32차원 벡터로 변환했어요</p>
-            <p class="tech"><span class="tag tag--done">완료</span><span class="tech__text">저장된 전처리기 · L2 정규화</span></p></div>
+          <div class="stage__main"><p class="stage__say">{{ mode.name }} 의료 특징 {{ mode.field_count }}개를 {{ heart_dim }}차원 벡터로 변환했어요</p>
+            <p class="tech"><span class="tag tag--done">완료</span><span class="tech__text">{{ mode.key }} 파이프라인 전처리기 · L2 정규화</span></p></div>
         </li>
         <li class="stage stage--done">
           <span class="stage__node"><span class="heart-node heart-node--done" aria-hidden="true">✓</span></span>
-          <div class="stage__main"><p class="stage__say">등록 기록 {{ result.searched }}건을 {{ "암호문" if result.encrypted else "평문" }}으로 비교했어요</p>
-            <p class="tech"><span class="tag tag--done">완료</span><span class="tech__text">{{ "CKKS Server · HE-Cossim" if result.encrypted else "Medical-Search-API · Cosine Similarity" }}</span></p></div>
+          <div class="stage__main"><p class="stage__say">등록 기록 {{ '{:,}'.format(result.searched) }}건을 {{ "암호문" if result.encrypted else "평문" }}으로 비교했어요</p>
+            <p class="tech"><span class="tag tag--done">완료</span><span class="tech__text">{{ "CKKS Server · HE-Cossim" if result.encrypted else "Medical-Search-API · " ~ mode.key ~ " DB · Cosine Similarity" }}</span></p></div>
         </li>
         <li class="stage stage--{{ 'done' if result.encrypted else 'not_connected' }}">
           <span class="stage__node"><span class="heart-node heart-node--{{ 'done' if result.encrypted else 'off' }}" aria-hidden="true">{{ "✓" if result.encrypted else "○" }}</span></span>
@@ -68,7 +68,7 @@
   {{ rail(3) }}
   <div class="step__body">
     <h2 class="step__title" id="s3-title"><span class="vh">3단계. </span><span data-heart-stale-label hidden>이전 검색 · </span>가장 비슷한 기록 {{ result.results|length }}건</h2>
-    <p class="step__lead">등록 의료 기록 {{ result.searched }}건 중 Top-{{ result.top_k }} 결과예요.</p>
+    <p class="step__lead">{{ mode.title }} 등록 기록 {{ '{:,}'.format(result.searched) }}건 중 Top-{{ result.top_k }} 결과예요.</p>
     <p class="note" role="note">유사도는 수학적 특징 벡터의 유사성으로, 질병 진단이나 발병 확률을 뜻하지 않아요.</p>
     <ol class="cards" role="list">
       {% for r in result.results %}

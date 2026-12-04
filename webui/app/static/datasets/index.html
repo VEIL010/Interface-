@@ -8,6 +8,9 @@
 <title>Blind-Match 등록본 검색</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="/static/shared/mode-switch.css">
+<link rel="stylesheet" href="/static/shared/devbar.css">
+<script src="/static/shared/devbar.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body data-page="search">
@@ -27,6 +30,11 @@
         <p class="mode" id="mode">로컬 수신 서버 확인 중</p>
       </div>
       <h1 class="top__title"><span class="s">환자 정보를 입력하고</span> <span class="s">등록본에서 비슷한 기록을 찾아보세요.</span></h1>
+
+      <div class="count ds-pick ds-pick--c" id="ds-switch" hidden>
+        <p class="count__label" id="ds-pick-label">어떤 데이터셋에 등록·검색할까요? <span class="count__tech">데이터셋</span></p>
+        <nav class="seg" id="ds-switch-list" aria-labelledby="ds-pick-label"></nav>
+      </div>
 
       <section class="now" aria-labelledby="now-label">
         <div class="now__head">
@@ -145,7 +153,7 @@
 
     <footer class="foot">
       <a class="link" href="register">데이터셋 등록 화면</a>
-      <a class="link" href="/drafts/c">의료진 검색 화면(시안 C) 열기</a>
+      <a class="link" href="/drafts/c">같은 모드의 의료진 검색 화면(시안 C) 열기</a>
     </footer>
   </div>
 </div>

@@ -1,0 +1,19 @@
+/* 모든 화면 맨 위의 얇은 탭 메뉴. Jinja 화면은 _devbar.html, DB 등록 화면은 devbar.js 가 같은 마크업을 그린다. */
+.gnav { position: sticky; top: 0; z-index: 1000; background: #ffffff; border-bottom: 1px solid #e3e4e6; font: 500 14px/1 "Pretendard", "Pretendard Variable", system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; color: #111418; }
+.gnav__in { display: flex; align-items: stretch; gap: clamp(16px, 3vw, 36px); max-width: 1240px; height: 52px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 40px); overflow-x: auto; scrollbar-width: none; }
+.gnav__in::-webkit-scrollbar { display: none; }
+.gnav__brand { display: flex; align-items: center; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; }
+.gnav__tabs { display: flex; align-items: stretch; gap: clamp(12px, 2vw, 24px); }
+.gnav__tab { display: flex; align-items: center; color: #5b6068; text-decoration: none; white-space: nowrap; }
+.gnav__tab:hover { color: #111418; }
+.gnav__tab[aria-current="page"] { color: #111418; font-weight: 700; box-shadow: inset 0 -2px 0 #111418; }
+.gnav a:focus-visible { outline: 2px solid #111418; outline-offset: 2px; border-radius: 2px; }
+.gnav__end { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.gnav__status { display: inline-flex; align-items: center; gap: 6px; color: #8a8f97; font-size: 12px; white-space: nowrap; }
+.gnav__dot { width: 6px; height: 6px; border-radius: 50%; background: #1f9d55; }
+.gnav__modes { display: inline-flex; padding: 2px; border: 1px solid #e3e4e6; border-radius: 6px; }
+.gnav__modes a { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 4px; color: #5b6068; font-size: 13px; text-decoration: none; white-space: nowrap; }
+.gnav__modes a:hover { color: #111418; }
+.gnav__modes a[aria-current="true"] { background: #111418; color: #ffffff; font-weight: 700; }
+@media (max-width: 720px) { .gnav__status { display: none; } .gnav__brand { display: none; } }
+@media print { .gnav { display: none; } }

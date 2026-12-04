@@ -23,15 +23,20 @@
   .tagline { color: #5A5F66; font-size: 14px; }
   .state { margin-left: auto; flex: none; font-size: 14px; color: #5A5F66; }
   .draft--pending { color: #5A5F66; }
+  .modes { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: -6px 0 0; padding: 0 0 14px calc(1.25rem + 14px); border-bottom: 1px solid #E3E4E6; font-size: 14px; }
+  .modes a { color: #2347D9; text-underline-offset: 3px; }
+  .modes span { color: #5A5F66; }
+  li:has(.modes) .draft { border-bottom: 0; }
   .note { margin: 20px 0 0; font-size: 13px; color: #5A5F66; }
   .note strong { color: #8F5400; }
   .note a { color: #2347D9; }
 </style>
 </head>
 <body>
+{% include "shared/_devbar.html" %}
 <main>
   <h1>{{ meta.service.name }} · 전체 시안</h1>
-  <a class="back" href="/">의료진 화면으로 돌아가기</a>
+  <a class="back" href="/">단계형 가이드(C)로 돌아가기</a>
   <ol>
     {% for d in drafts %}
     <li>
@@ -43,10 +48,15 @@
         </span>
         <span class="state">{{ "열기" if d.ready else "준비 중" }}</span>
       {% if d.ready %}</a>{% else %}</div>{% endif %}
+      {% if d.ready %}
+      <p class="modes">{% for m in modes %}<a href="/drafts/{{ d.key }}?dataset={{ m.key }}">{{ m.name }} <span>{{ m.count }}개 속성 · {{ m.dim }}D{% if not m.ready %} · 미연결{% endif %}</span></a>{% endfor %}</p>
+      {% endif %}
     </li>
     {% endfor %}
   </ol>
-  <p class="note"><a href="/datasets/register">CSV 데이터셋 등록</a> · <a href="/datasets/">등록 DB 검색</a></p>
+  {% for m in modes %}
+  <p class="note">{{ m.name }} · <a href="/datasets/register?dataset={{ m.key }}">CSV 데이터셋 등록</a> · <a href="/datasets/?dataset={{ m.key }}">등록 DB 검색</a></p>
+  {% endfor %}
   <p class="note"><strong>{{ meta.backend.label }}</strong> {{ meta.backend.note }} 데이터: {{ meta.dataset.label }} {{ meta.dataset.records }}건. JSON API 문서는 <a href="/api/docs">/api/docs</a> 에 있습니다.</p>
 </main>
 </body>

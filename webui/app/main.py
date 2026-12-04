@@ -4,12 +4,13 @@
     webui/.venv/Scripts/python -m uvicorn app.main:app --app-dir webui --reload --port 8123
 
 화면 흐름
-    GET  /                                    의료진 검색 화면 (시안 A)
-    GET  /drafts                              보관된 시안 목록
-    GET  /drafts/{key}                         13개 속성 질의 화면 (?state=legacy 는 합성 데이터 데모)
+    GET  /                                    단계형 가이드(C)로 이동
+    GET  /drafts                              시안 목록 (C · D)
+    GET  /drafts/{c|d}?dataset=heart|diabetes  데이터셋 모드별 질의 화면 (?state=legacy 는 합성 데이터 데모)
     POST /drafts/{key}/search                  기존 데모 검색 결과 HTML 조각
-    POST /drafts/{a|b|c|d}/heart-search        13개 속성 질의 → Medical-Search-API 검색 결과 HTML 조각
-                                              (B·D 는 단계 상태와 측정 시간까지 그린다)
+    POST /drafts/{c|d}/heart-search            의료 속성 질의 → 모드의 전처리기 → 검색 결과 HTML 조각
+                                              (본문의 dataset 으로 heart 13개 · diabetes 15개를 고른다.
+                                               D 는 단계 상태와 측정 시간까지 그린다)
     POST /drafts/{key}/records/{id}/access     상세 기록 HTML 조각 (_record.html)
 
 같은 기능의 JSON API 는 /api/* 에 있다 (/api/docs 참고).
@@ -17,17 +18,23 @@
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateNotFound
 
-from . import backend, enrollment, heart_fields, heart_query
+from . import backend, enrollment, heart_query, modes
+
+# Windows 는 레지스트리(HKCR\.js)의 Content Type 을 mimetypes 가 그대로 쓴다. 이 값이 text/plain 인 PC 에서는
+# 브라우저가 .js 실행을 거부해 화면 스크립트(검색 · 모드 전환 · DB 등록)가 모두 멈추므로 여기서 고정한다.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -39,18 +46,6 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=TEMPLATE_DIR)
 
 DRAFTS = {
-    "a": {
-        "key": "a",
-        "letter": "A",
-        "name": "진료 워크스테이션",
-        "tagline": "입력과 결과를 한 화면에 나란히 두는 2단 구성",
-    },
-    "b": {
-        "key": "b",
-        "letter": "B",
-        "name": "암호 파이프라인",
-        "tagline": "클라이언트 → 서버 → 클라이언트 흐름을 그대로 보여주는 3레인",
-    },
     "c": {
         "key": "c",
         "letter": "C",
@@ -68,13 +63,11 @@ DRAFTS = {
 
 # 13개 속성 실검색(Medical-Search-API)을 그리는 결과 조각. B·D 는 합성 데모와 같은 조각을 쓴다.
 HEART_RESULTS = {
-    "a": "drafts/a/_results.html",
-    "b": "drafts/b/_results.html",
     "c": "drafts/c/_heart_results.html",
     "d": "drafts/d/_results.html",
 }
 # 단계 상태 · 측정 시간까지 보여 주는 시안
-PIPELINE_DRAFTS = ("b", "d")
+PIPELINE_DRAFTS = ("d",)
 
 
 def asset(path: str) -> str:
@@ -85,6 +78,12 @@ def asset(path: str) -> str:
 
 
 templates.env.globals["asset"] = asset
+# 개발용 전환 막대(shared/_devbar.html)가 모든 화면에서 쓰는 목록
+DEVBAR_GLOBALS = {
+    "devbar_drafts": list(DRAFTS.values()),
+    "devbar_modes": [{"key": m.key, "name": m.name, "count": m.field_count} for m in modes.MODES.values()],
+}
+templates.env.globals.update(DEVBAR_GLOBALS)
 
 
 def _draft_ready(key: str) -> bool:
@@ -123,7 +122,6 @@ def _draft_context(key: str, form=None, result=None, error=None) -> dict:
         "urls": {
             "home": "/",
             "archive": "/drafts",
-            "presentation": "/drafts/b?state=empty",
             "page": f"/drafts/{key}",
             "empty": f"/drafts/{key}?state=empty",
             "search": f"/drafts/{key}/search",
@@ -157,116 +155,117 @@ def _not_found(message: str) -> HTMLResponse:
 # ───────────────────────── 화면 ─────────────────────────
 
 
-@app.get("/", response_class=HTMLResponse)
-def home(request: Request):
-    return draft_page(request, "a", state="empty")
+@app.get("/")
+def home():
+    return RedirectResponse("/drafts/c", status_code=307)
 
 
 @app.get("/drafts", response_class=HTMLResponse)
 def draft_archive(request: Request):
-    drafts = [{**DRAFTS[key], "ready": _draft_ready(key)} for key in ("a", "b", "c", "d")]
+    drafts = [{**DRAFTS[key], "ready": _draft_ready(key)} for key in DRAFTS]
     return templates.TemplateResponse(
-        request=request, name="index.html", context={"drafts": drafts, "meta": backend.meta()}
+        request=request, name="index.html",
+        context={"drafts": drafts, "meta": backend.meta(), "modes": _mode_links("c", modes.get(None))},
     )
 
 
-def _uses_legacy(key: str, state: str | None) -> bool:
-    """합성 데이터 데모를 그릴지.
+def _uses_legacy(key: str, state: str | None, mode: modes.Mode) -> bool:
+    """합성 데이터 데모를 그릴지. 검색이 켜져 있지 않거나 ?state=legacy 일 때."""
+    return state in ("legacy", "legacy-empty") or not heart_query.enabled(mode)
 
-    A·B 는 13개 속성 화면이 기본이다 (검색 API 가 없으면 '연결 대기'로 보여 준다).
-    C·D 는 검색 API 가 연결되어 있을 때만 13개 속성 화면이고, 아니면 합성 데이터 데모다.
-    ?state=legacy 로는 언제든 합성 데이터 데모를 연다.
-    """
-    if key in ("a", "b"):
-        return state == "legacy"
-    return state in ("legacy", "legacy-empty") or not heart_query.enabled()
+
+def _mode_links(key: str, current: modes.Mode) -> list[dict]:
+    return [
+        {"key": m.key, "name": m.name, "count": m.field_count, "dim": m.default_dim,
+         "href": f"/drafts/{key}?dataset={m.key}", "current": m.key == current.key,
+         "ready": heart_query.enabled(m)}
+        for m in modes.MODES.values()
+    ]
 
 
 @app.get("/drafts/{key}", response_class=HTMLResponse)
-def draft_page(request: Request, key: str, state: str | None = None):
+def draft_page(request: Request, key: str, state: str | None = None, dataset: str | None = None):
     if key not in DRAFTS:
         return _not_found("없는 시안입니다.")
     if not _draft_ready(key):
         return _not_found(f"시안 {DRAFTS[key]['letter']} 는 아직 준비 중입니다.")
-    legacy = _uses_legacy(key, state)
+    mode = modes.get(dataset)
+    legacy = _uses_legacy(key, state, mode)
     if not legacy:
-        # 발표 모드(B)와 벤치마크 콘솔(D)은 바로 실행해 볼 수 있게 예시 값으로 채운다
-        form = {**heart_fields.form_values(example=key in PIPELINE_DRAFTS), "top_k": heart_query.DEFAULT_TOP_K, "scheme": heart_query.default_scheme()}
-        context = _heart_context(key, form)
+        # 벤치마크 콘솔(D)은 바로 실행해 볼 수 있게 예시 값으로 채운다
+        form = {**mode.form_values(example=key in PIPELINE_DRAFTS), "top_k": heart_query.DEFAULT_TOP_K,
+                "scheme": heart_query.default_scheme(mode), "dataset": mode.key}
+        context = _heart_context(key, form, mode=mode)
     elif state in ("empty", "legacy-empty"):
         context = _draft_context(key)
     else:
         form, result, error, _ = _run_search(backend.default_form())
         context = _draft_context(key, form, _with_links(result, f"/drafts/{key}/records"), error)
         context["initial_example"] = True
-    if legacy and key in ("c", "d"):
+    if legacy:
         # 합성 데모의 '입력 초기화'는 데모 안에 머문다
         context["urls"]["empty"] = f"/drafts/{key}?state=legacy-empty"
-    elif legacy and key == "b":
-        # B 의 버튼은 '예시 입력으로 돌아가기'다. 합성 데모의 예시(첫 화면)로 돌아간다
-        context["urls"]["empty"] = "/drafts/b?state=legacy"
+    context.setdefault("mode", mode)
+    context.setdefault("mode_links", _mode_links(key, mode))
+    context["legacy"] = legacy
     name = "drafts/c/legacy.html" if legacy and key == "c" else f"drafts/{key}/page.html"
     return templates.TemplateResponse(request=request, name=name, context=context)
 
 
-def _heart_context(key: str, form: dict, result=None, error=None) -> dict:
+def _heart_context(key: str, form: dict, result=None, error=None, mode: modes.Mode | None = None) -> dict:
+    mode = mode or modes.get(form.get("dataset"))
     context = _draft_context(key, form, result, error)
-    context["heart_fields"] = heart_fields.FIELDS
-    context["heart_groups"] = heart_fields.groups()
-    # 검색 API 가 없으면 네 시안 모두 '연결 대기'로 질의 화면만 보여 준다
-    context["heart_search"] = key in HEART_RESULTS and heart_query.enabled()
+    context["mode"] = mode
+    context["mode_links"] = _mode_links(key, mode)
+    context["heart_fields"] = mode.fields
+    context["heart_groups"] = mode.groups()
+    context["heart_search"] = key in HEART_RESULTS and heart_query.enabled(mode)
+    context["ckks_available"] = mode.ckks
+    context["heart_dim"] = heart_query.dimension(mode) or mode.default_dim
+    context["urls"]["page"] = f"/drafts/{key}?dataset={mode.key}"
+    context["urls"]["empty"] = f"/drafts/{key}?dataset={mode.key}&state=empty"
     if key in PIPELINE_DRAFTS and context["heart_search"]:
-        # B·D 는 검색 전 · 오류 뒤에도 등록 DB 와 벡터 차원을 실제 값으로 보여 준다 (닿지 않으면 None).
-        # 페이지와 결과 조각이 같은 값을 쓰도록 여기서 넣는다. dataset_info() 는 잠시 기억해 둔다
-        context["heart_dataset"] = heart_query.dataset_info()
-        context["heart_dim"] = heart_query.dimension()
+        # D 는 검색 전 · 오류 뒤에도 등록 DB 와 벡터 차원을 실제 값으로 보여 준다 (닿지 않으면 None).
+        context["heart_dataset"] = heart_query.dataset_info(mode)
     return context
 
 
 async def _heart_search(request: Request, key: str) -> HTMLResponse:
-    """13개 속성 질의 → 벡터화 → Medical-Search-API 검색. 시안별 결과 조각으로 응답한다."""
-    if not heart_query.enabled():
-        return _not_found("검색 API가 연결되지 않았습니다.")
-    form, values, top_k, field_errors = heart_query.parse(await _read_json(request))
+    """의료 속성 질의 → 모드의 전처리기로 벡터화 → 검색. 시안별 결과 조각으로 응답한다."""
+    data = await _read_json(request)
+    mode = modes.get(data.get("dataset"))
+    if not heart_query.enabled(mode):
+        return _not_found(f"{mode.name} 모드의 검색이 연결되지 않았습니다.")
+    form, values, top_k, field_errors = heart_query.parse(data, mode)
     result = error = None
     status = 200
     if field_errors:
-        error, status = {"message": "입력값을 확인해 주세요.", "fields": field_errors}, 422
+        message = field_errors.get("scheme") or "입력값을 확인해 주세요."
+        error, status = {"message": message, "fields": field_errors}, 422
     else:
         try:
             # 전처리기 적재(처음 한 번)는 질의 한 건의 전처리 시간이 아니므로 측정 전에 끝낸다
-            await run_in_threadpool(heart_query.warm_up)
+            await run_in_threadpool(heart_query.warm_up, mode)
             started = time.perf_counter()
-            vector = await run_in_threadpool(heart_query.vectorize, values)
+            vector = await run_in_threadpool(heart_query.vectorize, values, mode)
             preprocess_ms = (time.perf_counter() - started) * 1000
-            found = await run_in_threadpool(heart_query.search, vector, top_k, form["scheme"])
-            result = heart_query.present(form, values, top_k, found)
+            found = await run_in_threadpool(heart_query.search, vector, top_k, form["scheme"], mode.key)
+            result = heart_query.present(form, values, top_k, found, mode)
             if key in PIPELINE_DRAFTS:
-                result = heart_query.with_pipeline(result, vector, found, preprocess_ms)
+                result = heart_query.with_pipeline(result, vector, found, preprocess_ms, mode)
         except heart_query.SearchUnavailable as exc:
             error, status = {"message": str(exc), "fields": {}}, 502
         except RuntimeError:
-            error, status = {"message": "입력값을 질의 벡터로 바꾸지 못했습니다.", "fields": {}}, 500
-    context = _heart_context(key, {**form, "top_k": top_k}, result, error)
+            error, status = {"message": "입력값을 질의 벡터로 바꾸지 못했습니다. 이 모드의 전처리기를 확인해 주세요.", "fields": {}}, 500
+    context = _heart_context(key, {**form, "top_k": top_k}, result, error, mode=mode)
     return templates.TemplateResponse(
         request=request, name=HEART_RESULTS[key], context=context, status_code=status
     )
 
 
-@app.post("/drafts/a/heart-search", response_class=HTMLResponse)
-async def heart_search(request: Request):
-    return await _heart_search(request, "a")
-
-
-@app.post("/drafts/b/heart-search", response_class=HTMLResponse)
-async def heart_search_b(request: Request):
-    """B 발표 모드: 세 레인에 실제 검색의 단계 상태와 측정 시간을 그린다."""
-    return await _heart_search(request, "b")
-
-
 @app.post("/drafts/c/heart-search", response_class=HTMLResponse)
 async def heart_search_c(request: Request):
-    """C 단계형 가이드의 실제 13개 의료 특징 평문 검색."""
+    """C 단계형 가이드의 실제 의료 특징 검색 (heart 13개 · diabetes 15개)."""
     return await _heart_search(request, "c")
 
 
@@ -349,5 +348,6 @@ async def template_not_found(request: Request, exc: TemplateNotFound):
     return HTMLResponse(f'<p role="alert">템플릿이 없습니다: {exc.name}</p>', status_code=500)
 
 # CKKS standalone test page; normal A/B/C/D routes remain unchanged.
-from .ckks_routes import router as ckks_router
+from .ckks_routes import router as ckks_router, templates as ckks_templates
+ckks_templates.env.globals.update(DEVBAR_GLOBALS)
 app.include_router(ckks_router)

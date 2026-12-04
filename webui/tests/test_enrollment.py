@@ -89,7 +89,7 @@ class EnrollmentTests(unittest.TestCase):
         status = self.client.get("/api/status").json()
         self.assertTrue(status["query_ready"])
         enrollment_payload = self.server.payloads[0][1]
-        self.assertEqual(set(enrollment_payload), {"dataset_id", "name", "scheme", "transformer_hash", "records", "dimension", "ids", "vectors"})
+        self.assertEqual(set(enrollment_payload), {"dataset_id", "name", "mode", "scheme", "transformer_hash", "records", "dimension", "ids", "vectors"})
         self.assertNotIn("csv_text", enrollment_payload)
         self.assertTrue(all(set(row) == set(institution.KEYS) for row in preview["sample"]))
 

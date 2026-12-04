@@ -1,7 +1,7 @@
 {# 시안 D · 동적 영역 (02 결과 · 03 단계별 시간 · 04 방식 비교)
    result / error / 빈 상태 모두 같은 뼈대를 그린다. 측정하지 않은 칸은 "측정 전",
    실행했지만 값이 없는 칸은 "—" 로 적는다. 단계 상태는 result.pipeline 만 따른다.
-   13개 속성 실검색(heart)과 합성 데이터 데모가 같은 조각을 쓴다. 실검색에는 상세 기록 조회가 없다. #}
+   데이터셋 모드별 실검색(heart 13개 · diabetes 15개)과 합성 데이터 데모가 같은 조각을 쓴다. 실검색에는 상세 기록 조회가 없다. #}
 {% set heart = heart_fields is defined and heart_fields %}
 {% set top_k = result.top_k if result else form.top_k %}
 {% set stages = result.pipeline if result else meta.stages %}

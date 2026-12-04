@@ -6,9 +6,12 @@
 <title>{{ meta.service.name }} {{ meta.service.subtitle }} · 시안 {{ draft.letter }}</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="{{ asset('drafts/' ~ draft.key ~ '/style.css') }}">
+<link rel="stylesheet" href="{{ asset('shared/mode-switch.css') }}">
+<link rel="stylesheet" href="{{ asset('shared/ckks-mode.css') }}">
 </head>
 <body>
-{#- 두 가지로 그린다: 13개 속성 실검색(heart_fields, 검색 API 연결) · 합성 데이터 데모(그 밖) -#}
+{% include "shared/_devbar.html" %}
+{#- 두 가지로 그린다: 데이터셋 모드별 실검색(heart 13개 · diabetes 15개, 검색 API 연결) · 합성 데이터 데모(그 밖) -#}
 {%- set heart = heart_fields is defined and heart_fields %}
 <div class="page">
 
@@ -22,8 +25,8 @@
       <div class="col-a fact fact--mode">
         <p class="fact__k">백엔드</p>
         {% if heart %}
-        <p class="fact__mode st st--substituted"><span class="st__mark" aria-hidden="true"></span>평문 검색 · Medical-Search-API</p>
-        <p class="fact__note">13개 의료 속성을 이 서버에서 벡터로 바꾼 뒤 검색 API에서 평문 코사인 유사도로 검색합니다. 암호화 단계는 아직 연결되지 않았습니다. <a href="{{ urls.page }}?state=legacy">합성 데이터 데모</a></p>
+        <p class="fact__mode st st--substituted"><span class="st__mark" aria-hidden="true"></span>{{ '평문 / CKKS · ' if ckks_available else '평문 검색 · ' }}Medical-Search-API</p>
+        <p class="fact__note">{{ mode.title }}의 의료 속성 {{ heart_fields|length }}개를 {{ mode.key }} 파이프라인 전처리기로 벡터화한 뒤 검색 API의 {{ mode.key }} DB에서 검색합니다. {% if ckks_available %}방식에서 CKKS를 고르면 로컬 Client/Server 로 암호화 검색합니다.{% else %}이 데이터셋은 CKKS 세션이 없어 평문 검색만 연결됩니다.{% endif %} <a href="{{ urls.page }}&state=legacy">합성 데이터 데모</a></p>
         {% else %}
         <p class="fact__mode st {% if meta.backend.encrypted %}st--done{% else %}st--substituted{% endif %}"><span class="st__mark" aria-hidden="true"></span>{{ meta.backend.label }}</p>
         <p class="fact__note">{% if meta.backend.encrypted %}입력값은 이 기기에서 암호화된 뒤 서버로 전송됩니다.{% else %}지금은 mock 백엔드입니다. 암호화 단계가 연결되기 전이라 평문으로 계산합니다.{% endif %}</p>
@@ -36,7 +39,7 @@
         {%- set db_dim = heart_dataset.dimension if heart_dataset else heart_dim %}
         <div class="fact">
           <dt class="fact__k">데이터</dt>
-          <dd class="fact__v"><span class="fact__text">{{ heart_dataset.name if heart_dataset else 'Medical-Search-API 등록 DB' }}</span></dd>
+          <dd class="fact__v"><span class="fact__text">{{ mode.title }}{% if heart_dataset %} · {{ heart_dataset.name }}{% endif %}</span></dd>
         </div>
         <div class="fact">
           <dt class="fact__k">등록 기록</dt>
@@ -80,8 +83,10 @@
 
         <div class="query__body">
           <div class="query__group">
+            {% include "shared/_mode_switch.html" %}
             {% if heart %}
-            {#- 13개 속성: 의료진 화면과 같은 검사 항목 묶음 -#}
+            {#- 모드의 속성 묶음 (heart 13개 · diabetes 15개) -#}
+            <input type="hidden" name="dataset" value="{{ mode.key }}">
             <fieldset class="fs">
               <legend class="fs__legend">환자 정보 입력</legend>
               <div class="groups">
@@ -139,6 +144,28 @@
           </div>
 
           <div class="query__group">
+            {% if heart %}
+            {% if ckks_available %}
+            {% include "shared/_ckks_scheme.html" %}
+            {% else %}
+            <fieldset class="fs">
+              <legend class="fs__legend">방식</legend>
+              <div class="seg seg--method">
+                <input class="seg__input" type="radio" id="m-plaintext" name="scheme" value="plaintext" checked>
+                <label class="seg__label" for="m-plaintext">
+                  <span class="method__name">평문</span>
+                  <span class="method__role">Medical-Search-API · {{ mode.key }} DB</span>
+                </label>
+                <input class="seg__input" type="radio" id="m-ckks" disabled>
+                <label class="seg__label" for="m-ckks">
+                  <span class="method__name">CKKS</span>
+                  <span class="method__role">{{ mode.name }} 세션 없음</span>
+                  <span class="tag">미연결</span>
+                </label>
+              </div>
+            </fieldset>
+            {% endif %}
+            {% else %}
             <fieldset class="fs">
               <legend class="fs__legend">방식</legend>
               <div class="seg seg--method">
@@ -152,6 +179,7 @@
                 {% endfor %}
               </div>
             </fieldset>
+            {% endif %}
 
             <div class="run">
               <button class="run__btn" type="submit">
@@ -194,7 +222,7 @@
             <dt>이 콘솔</dt>
             {% if heart %}
             {%- set db_dim = heart_dataset.dimension if heart_dataset else heart_dim %}
-            <dd>{{ heart_dataset.name if heart_dataset else 'Medical-Search-API 등록 DB' }}{% if db_dim %} · {{ db_dim }}차원{% endif %}{% if heart_dataset %} · 등록 {{ '{:,}'.format(heart_dataset.records) }}건{% endif %} · 평문 검색</dd>
+            <dd>{{ mode.title }}{% if db_dim %} · {{ db_dim }}차원{% endif %}{% if heart_dataset %} · 등록 {{ '{:,}'.format(heart_dataset.records) }}건{% endif %} · {{ '평문 / CKKS' if ckks_available else '평문 검색' }}</dd>
             {% else %}
             <dd>{{ meta.dataset.label }} · {{ meta.dataset.feature_dim }}차원 · 등록 {{ '{:,}'.format(meta.dataset.records) }}건</dd>
             {% endif %}
@@ -244,7 +272,6 @@
 
 </div>
 
-{% include "shared/_devbar.html" %}
 <script src="{{ asset('shared/bm.js') }}" defer></script>
 <script src="{{ asset('drafts/' ~ draft.key ~ '/extra.js') }}" defer></script>
 {% if heart %}<script src="{{ asset('shared/heart-stale.js') }}" defer></script>{% endif %}

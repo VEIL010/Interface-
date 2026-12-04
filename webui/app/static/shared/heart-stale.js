@@ -1,4 +1,4 @@
-/* 13개 속성 실검색 화면(B · D)의 "지난 검색" 안내 — 의료진 화면 A · C와 같은 동작
+/* 데이터셋 모드별 실검색 화면(D)의 "지난 검색" 안내 — 의료진 화면 A · C와 같은 동작
  *
  *   <form data-heart-form …>                         질의 입력 폼
  *   #results 안의 [data-heart-query] [data-heart-top-k]  검색에 쓴 값 (결과 조각이 서버에서 그린다)

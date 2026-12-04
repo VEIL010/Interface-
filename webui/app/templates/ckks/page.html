@@ -30,6 +30,8 @@ h1{font-size:clamp(25px,3vw,34px);margin:0 0 8px}.subtitle{color:#60718b;line-he
 </style>
 </head>
 <body>
+{% set devbar_heart_only = True %}{% set devbar_status = "심장질환 · CKKS 전용" %}
+{% include "shared/_devbar.html" %}
 <header>
   <div><strong>CyperCare</strong> <span class="secondary">/ CKKS Medical Search</span></div>
   <nav><a href="/">기존 웹사이트</a> · <a href="/drafts">화면 목록</a></nav>

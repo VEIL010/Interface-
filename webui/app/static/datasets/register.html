@@ -8,6 +8,9 @@
 <title>Blind-Match 데이터셋 등록</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="/static/shared/mode-switch.css">
+<link rel="stylesheet" href="/static/shared/devbar.css">
+<script src="/static/shared/devbar.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body data-page="register">
@@ -27,6 +30,11 @@
         <p class="mode" id="mode">로컬 수신 서버 확인 중</p>
       </div>
       <h1 class="top__title"><span class="s">기관 CSV를 검증하고</span> <span class="s">한 번에 등록해 보세요.</span></h1>
+
+      <div class="count ds-pick ds-pick--c" id="ds-switch" hidden>
+        <p class="count__label" id="ds-pick-label">어떤 데이터셋에 등록·검색할까요? <span class="count__tech">데이터셋</span></p>
+        <nav class="seg" id="ds-switch-list" aria-labelledby="ds-pick-label"></nav>
+      </div>
 
       <section class="now" aria-labelledby="now-label">
         <div class="now__head">
@@ -81,7 +89,7 @@
         <div class="step__rail" aria-hidden="true"><span class="step__num">2</span><span class="step__line"></span></div>
         <div class="step__body">
           <h2 class="step__title" id="s2-title" tabindex="-1"><span class="vh">2단계. </span><span id="map-heading">열 연결</span></h2>
-          <p class="step__lead" id="map-lead">CSV를 불러오면 나이·성별 같은 의료 속성 13개에 파일의 열을 연결해요.</p>
+          <p class="step__lead" id="map-lead">CSV를 불러오면 이 모드의 의료 속성에 파일의 열을 연결해요.</p>
 
           <div class="form" id="map-form" hidden>
             <div class="toolbar">
@@ -140,11 +148,11 @@
             <ul class="points" role="list">
               <li>이 데이터로 결측 처리·인코딩 전처리기를 새로 학습해요.</li>
               <li>CKKS 암호화는 아직 연결 전이라 건너뛰어요.</li>
-              <li>정규화된 평문 벡터를 로컬 수신 서버에 보내 현재 등록본을 바꿔요. 이전 등록본 파일은 보관해요.</li>
+              <li>정규화된 평문 벡터를 로컬 수신 서버에 보내 이 모드의 현재 등록본을 바꿔요. 다른 모드의 등록본은 그대로이고, 이전 등록본 파일은 보관해요.</li>
             </ul>
             <label class="check">
               <input id="confirm-plaintext" type="checkbox">
-              <span>평문 테스트이고, 현재 등록본이 이 데이터로 바뀐다는 것을 확인했어요.</span>
+              <span>평문 테스트이고, 이 모드의 현재 등록본이 이 데이터로 바뀐다는 것을 확인했어요.</span>
             </label>
             <button class="btn btn--primary" id="register" type="button" disabled>
               <span class="btn__stack">
@@ -153,7 +161,7 @@
               </span>
             </button>
             <div class="form__foot">
-              <p class="form__note">연결한 검색 API의 활성 DB가 바뀝니다. 등록본 검색 화면에서 이 전처리기와 함께 검색하세요.</p>
+              <p class="form__note">연결한 검색 API에서 이 모드의 활성 등록본만 바뀝니다. 등록본 검색 화면에서 이 전처리기와 함께 검색하세요.</p>
             </div>
             <div class="alert" id="register-error" role="alert" tabindex="-1" hidden></div>
           </div>
@@ -178,7 +186,7 @@
 
     <footer class="foot">
       <a class="link" href="./">검색 화면</a>
-      <a class="link" href="/drafts/c">의료진 검색 화면(시안 C) 열기</a>
+      <a class="link" href="/drafts/c">같은 모드의 의료진 검색 화면(시안 C) 열기</a>
     </footer>
   </div>
 </div>

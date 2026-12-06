@@ -202,6 +202,27 @@ def write_preprocessor_fixture(folder: Path, mode: modes.Mode) -> None:
     }), encoding="utf-8")
 
 
+def check_preprocessor_refresh(folder: Path) -> None:
+    """전처리 산출물을 다시 만들면 서버 재시작 없이 새 전처리기로 질의를 변환한다."""
+    print("[공통] 전처리기 갱신 반영")
+    import joblib
+
+    mode = modes.MODES["diabetes"]
+    write_preprocessor_fixture(folder, mode)
+    with patch.dict(os.environ, {"VEIL_DIABETES_PIPELINE_DIR": str(folder)}):
+        _, values, _, errors = heart_query.parse({**mode.form_values(example=True), "top_k": "5"}, mode)
+        check(not errors, "예시 입력 검증 통과")
+        before = heart_query.vectorize(values, mode)
+        path = folder / "preprocessor.joblib"
+        transformer = joblib.load(path)
+        transformer.named_transformers_["numeric"].steps[-1][1].mean_ += 100
+        joblib.dump(transformer, path)
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        after = heart_query.vectorize(values, mode)
+    check(before != after, "갱신된 preprocessor.joblib 를 다시 읽음 (이전 캐시 재사용 안 함)")
+
+
 def check_mode_search(key: str, mode: modes.Mode, dirs: dict[str, Path]) -> None:
     """데이터셋 모드별 C·D 실검색을 로컬 전처리기와 가짜 Medical-Search-API 로 확인한다."""
     print(f"[시안 {key.upper()} · {mode.key}] {mode.name} 검색 (검색 API 연결)")
@@ -411,6 +432,7 @@ def main() -> int:
         for key in dict.fromkeys(keys):
             for m in modes.MODES.values():
                 check_mode_search(key, m, dirs)
+        check_preprocessor_refresh(Path(temporary_dir) / "refresh")
     print()
     if failures:
         print(f"실패 {len(failures)}건")

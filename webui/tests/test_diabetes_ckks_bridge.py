@@ -52,7 +52,7 @@ class DiabetesCKKSBridgeTest(unittest.TestCase):
             "dimension": 64, "record_ids": [f"D{i:05d}" for i in range(1, 1005)],
             "session_id": "a" * 40,
         }), encoding="utf-8")
-        (self.core / "ckks-client").touch()
+        (self.core / ("ckks-client.exe" if os.name == "nt" else "ckks-client")).touch()
         self.p1 = patch.object(ckks_bridge, "core_dir", return_value=self.core)
         self.p2 = patch.object(heart_query, "pipeline_dir", return_value=self.pipeline)
         self.p1.start(); self.p2.start()
@@ -78,7 +78,7 @@ class DiabetesCKKSBridgeTest(unittest.TestCase):
 
     def test_search_uses_diabetes_state_without_plaintext_fallback(self):
         def fake_run(command, **_kwargs):
-            self.assertIn("data/client/diabetes-ui-sample64", command[3])
+            self.assertIn(str(Path("data/client/diabetes-ui-sample64")), command[3])
             target = Path(command[command.index("-output") + 1])
             target.write_text(json.dumps({
                 "dimension": 64, "records": 1004,

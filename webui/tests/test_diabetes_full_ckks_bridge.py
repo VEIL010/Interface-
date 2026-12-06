@@ -27,7 +27,8 @@ class FullDiabetesBridgeTests(unittest.TestCase):
         self.core, self.pipeline = root / "core", root / "diabetes"
         self.core.mkdir()
         self.pipeline.mkdir()
-        (self.core / "diabetes-network").write_bytes(b"fake binary")
+        self.binary = self.core / ("diabetes-network.exe" if os.name == "nt" else "diabetes-network")
+        self.binary.write_bytes(b"fake binary")
         (self.pipeline / "preprocessor.joblib").write_bytes(b"trusted fixture")
         (self.pipeline / "database_vectors.csv").write_bytes(b"synthetic fixture")
         (self.pipeline / "database_ids.csv").write_bytes(b"record_id\n")
@@ -47,7 +48,7 @@ class FullDiabetesBridgeTests(unittest.TestCase):
         self.assertFalse((self.core / "data/client/diabetes-ui-sample64").exists())
 
     def test_missing_full_binary_fails_closed(self):
-        (self.core / "diabetes-network").unlink()
+        self.binary.unlink()
         ok, msg = ckks_bridge.readiness("diabetes")
         self.assertFalse(ok)
         self.assertIn("diabetes-network", msg)

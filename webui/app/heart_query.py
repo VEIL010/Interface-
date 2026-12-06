@@ -151,8 +151,20 @@ def parse(data: dict, mode=None) -> tuple[dict[str, str], dict, int, dict[str, s
 # ───────────────────────── 벡터화 ─────────────────────────
 
 
+def _fingerprint(folder: Path) -> tuple:
+    """전처리 산출물이 다시 만들어지면 캐시를 새로 읽도록 파일 상태를 캐시 키에 넣는다."""
+    stamp = []
+    for name in ("preprocessor.joblib", "metadata.json"):
+        try:
+            stat = (folder / name).stat()
+            stamp.append((stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
+
+
 @lru_cache(maxsize=4)
-def _preprocessor(folder: str, keys: tuple[str, ...] = tuple(f["key"] for f in FIELDS)):
+def _preprocessor(folder: str, keys: tuple[str, ...] = tuple(f["key"] for f in FIELDS), fingerprint: tuple = ()):
     import joblib  # 검색을 켠 경우에만 필요하다
 
     path = Path(folder)
@@ -179,7 +191,8 @@ def _preprocessor(folder: str, keys: tuple[str, ...] = tuple(f["key"] for f in F
 
 def _load(mode):
     mode = _mode(mode)
-    return _preprocessor(str(pipeline_dir(mode)), tuple(f["key"] for f in mode.fields))
+    folder = pipeline_dir(mode)
+    return _preprocessor(str(folder), tuple(f["key"] for f in mode.fields), _fingerprint(folder))
 
 
 def warm_up(mode=None) -> None:

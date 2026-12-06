@@ -26,7 +26,7 @@
         <p class="fact__k">백엔드</p>
         {% if heart %}
         <p class="fact__mode st st--substituted"><span class="st__mark" aria-hidden="true"></span>{{ '평문 / CKKS · ' if ckks_available else '평문 검색 · ' }}Medical-Search-API</p>
-        <p class="fact__note">{{ mode.title }}의 의료 속성 {{ heart_fields|length }}개를 {{ mode.key }} 파이프라인 전처리기로 벡터화한 뒤 검색 API의 {{ mode.key }} DB에서 검색합니다. {% if ckks_available %}방식에서 CKKS를 고르면 로컬 Client/Server 로 암호화 검색합니다.{% else %}이 데이터셋은 CKKS 세션이 없어 평문 검색만 연결됩니다.{% endif %} <a href="{{ urls.page }}&state=legacy">합성 데이터 데모</a></p>
+        <p class="fact__note">{{ mode.title }}의 의료 속성 {{ heart_fields|length }}개를 {{ mode.key }} 파이프라인 전처리기로 벡터화한 뒤 검색 API의 {{ mode.key }} DB에서 검색합니다. {% if ckks_available %}방식에서 CKKS를 고르면 로컬 Client/Server 로 암호화 검색합니다.{% if mode.key == 'diabetes' %} CKKS는 샘플 DB, 평문은 전체 DB를 대상으로 하므로 결과를 같은 모집단의 정확도 비교로 해석하면 안 됩니다.{% endif %}{% else %}이 데이터셋은 CKKS 세션이 없어 평문 검색만 연결됩니다.{% endif %} <a href="{{ urls.page }}&state=legacy">합성 데이터 데모</a></p>
         {% else %}
         <p class="fact__mode st {% if meta.backend.encrypted %}st--done{% else %}st--substituted{% endif %}"><span class="st__mark" aria-hidden="true"></span>{{ meta.backend.label }}</p>
         <p class="fact__note">{% if meta.backend.encrypted %}입력값은 이 기기에서 암호화된 뒤 서버로 전송됩니다.{% else %}지금은 mock 백엔드입니다. 암호화 단계가 연결되기 전이라 평문으로 계산합니다.{% endif %}</p>

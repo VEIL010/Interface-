@@ -25,7 +25,7 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import backend, heart_fields, heart_query, modes  # noqa: E402
+from app import backend, ckks_bridge, heart_fields, heart_query, modes  # noqa: E402
 from app.main import DRAFTS, STATIC_DIR, TEMPLATE_DIR, app  # noqa: E402
 
 EXAMPLE = backend.default_form()
@@ -329,8 +329,21 @@ def check_mode_search(key: str, mode: modes.Mode, dirs: dict[str, Path]) -> None
             check(zero.status_code == 200, "숫자 0 도 값으로 받음")
             bad_input = {**example, "age": "abc", "insulin": "Maybe", "num_medications": ""}
             bad_keys = "age,num_medications,insulin"
-            ckks = client.post(path, json={**example, "scheme": "ckks-hec3"})
-            check(ckks.status_code == 422 and "CKKS" in ckks.text, "diabetes 에 CKKS 요청 → 422 안내 (평문 대체 없음)")
+            fake_hits = [{"rank": i, "record_id": f"D{i:05d}", "score": 0.9 - i * .01} for i in range(1, 6)]
+            with patch.object(ckks_bridge, "search", return_value={
+                "hits": fake_hits, "searched": 1004, "encrypted": True,
+                "elapsed_ms": 50.0, "dataset": "Diabetes CKKS sample",
+            }) as go_search:
+                ckks = client.post(path, json={**example, "scheme": "ckks-hec3"})
+            check(ckks.status_code == 200 and "D00001" in ckks.text and "1,004" in ckks.text,
+                  "Diabetes CKKS 64D 샘플 검색 결과 표시 (Go Client는 테스트용 mock)")
+            check(go_search.call_count == 1 and go_search.call_args.kwargs.get("dataset") == "diabetes"
+                  and len(go_search.call_args.args[0]) == 64,
+                  "CKKS 요청에 Diabetes 64D 벡터/모드 전달")
+            with patch.object(ckks_bridge, "search", side_effect=ckks_bridge.BridgeError("CKKS sample not ready")):
+                failed_ckks = client.post(path, json={**example, "scheme": "ckks-hec3"})
+            check(failed_ckks.status_code == 502 and "CKKS sample not ready" in failed_ckks.text,
+                  "CKKS 실패 시 평문 자동 대체 없이 오류 반환")
 
         request_count = len(seen)
         bad = client.post(path, json=bad_input)

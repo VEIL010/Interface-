@@ -69,6 +69,9 @@
   <div class="step__body">
     <h2 class="step__title" id="s3-title"><span class="vh">3단계. </span><span data-heart-stale-label hidden>이전 검색 · </span>가장 비슷한 기록 {{ result.results|length }}건</h2>
     <p class="step__lead">{{ mode.title }} 등록 기록 {{ '{:,}'.format(result.searched) }}건 중 Top-{{ result.top_k }} 결과예요.</p>
+    {% if result.encrypted and mode.key == 'diabetes' %}
+    <p class="note" role="note">Diabetes CKKS는 전체 101,746건이 아닌 샘플 {{ '{:,}'.format(result.searched) }}건에서 계산했습니다. 전체 DB 평문 Top-K와 직접 일치율을 비교하면 안 됩니다.</p>
+    {% endif %}
     <p class="note" role="note">유사도는 수학적 특징 벡터의 유사성으로, 질병 진단이나 발병 확률을 뜻하지 않아요.</p>
     <ol class="cards" role="list">
       {% for r in result.results %}

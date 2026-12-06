@@ -2,7 +2,7 @@
 
 데이터셋 모드(modes.py)에 따라 입력란 · 전처리기 · 검색 DB 가 달라진다.
     heart     13개 속성 → 32D · 평문(검색 API dataset=heart) 또는 CKKS(로컬 Go Client)
-    diabetes  15개 속성 → 64D · 평문(검색 API dataset=diabetes)
+    diabetes  15개 속성 → 64D · 평문 또는 로컬 CKKS 샘플
 
 
 이 서버는 의료기관(클라이언트) 역할이다. 원본 속성은 여기서 벡터로 바꾸고,
@@ -72,7 +72,7 @@ def ckks_ready(mode=None) -> bool:
     if not _mode(mode).ckks:
         return False
     from . import ckks_bridge
-    return ckks_bridge.readiness()[0]
+    return ckks_bridge.readiness(_mode(mode).key)[0]
 
 
 def plaintext_ready(mode=None) -> bool:
@@ -278,16 +278,18 @@ def _non_negative(value) -> float | None:
 def search(vector: list[float], top_k: int, scheme: str = PLAINTEXT, dataset: str | None = None) -> dict:
     """scheme=plaintext 는 검색 API(dataset 으로 DB 선택), ckks-hec3 는 로컬 CKKS Client(heart 만)."""
     if scheme == CKKS:
-        if dataset not in (None, "heart"):
-            raise SearchUnavailable("CKKS 암호화 검색은 심장질환 모드만 지원합니다.")
+        dataset_key = dataset or "heart"
+        if dataset_key not in ("heart", "diabetes"):
+            raise SearchUnavailable("지원하지 않는 CKKS 데이터셋입니다.")
         from . import ckks_bridge
         try:
-            result = ckks_bridge.search(vector, top_k)
+            result = ckks_bridge.search(vector, top_k, dataset=dataset_key)
         except ckks_bridge.BridgeError as exc:
-            # 선택한 CKKS 가 실패해도 평문으로 바꾸지 않는다
+            # 암호화 검색 오류를 평문 검색으로 자동 대체하지 않는다.
             raise SearchUnavailable(str(exc)) from exc
-        return {**result, "dataset": "Heart CKKS session", "server_ms": None,
-                "round_trip_ms": result["elapsed_ms"], "request_bytes": None, "response_bytes": None}
+        return {**result, "dataset": result.get("dataset") or f"{dataset_key} CKKS session",
+                "server_ms": None, "round_trip_ms": result["elapsed_ms"],
+                "request_bytes": None, "response_bytes": None}
     if scheme != PLAINTEXT:
         raise SearchUnavailable("지원하지 않는 검색 방식입니다.")
     url = api_url()
@@ -578,7 +580,7 @@ def _with_ckks_pipeline(result: dict, vector: list[float], found: dict, preproce
         **result, "method": "he_c3", "method_label": "CKKS · HE-Cossim", "all_connected": True,
         "backend": {"mode": "ckks-local-cli", "encrypted": True, "label": "CKKS Client/Server (로컬)",
                     "note": "실제 CKKS 검색; 개별 단계 시간은 미측정"},
-        "dataset": {"name": "Heart CKKS session", "records": found["searched"]},
+        "dataset": {"name": found.get("dataset") or f"{mode.name} CKKS session", "records": found["searched"]},
         "query": {**result["query"], "vector": vector, "vector_text": [f"{x:.3f}" for x in vector], "dim": len(vector)},
         "pipeline": stages,
         "timing": {"total_ms": total, "total_text": _ms_text(total), "server_measured": False,

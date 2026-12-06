@@ -103,7 +103,7 @@
             <button class="btn btn--primary" type="button" disabled>검색 API 연결 대기</button>
             {% endif %}
             <div class="form__foot">
-              <p class="form__note">{% if ckks_available %}검색 방식을 선택하세요. CKKS 모드에서는 암호화된 Query를 평가 서버로 전송합니다.{% else %}{{ mode.name }} 데이터셋은 평문 검색으로 연결됩니다. CKKS 세션은 아직 심장질환 데이터셋만 있습니다.{% endif %}</p>
+              <p class="form__note">{% if ckks_available %}검색 방식을 선택하세요. CKKS 모드에서는 로컬 Client가 Query를 암호화해 서버로 전송합니다.{% if mode.key == "diabetes" %} 당뇨 CKKS는 준비한 샘플 DB만 검색합니다(평문 검색은 101,746건 전체).{% endif %}{% else %}{{ mode.name }} 데이터셋은 평문 검색으로 연결됩니다. CKKS 세션은 아직 심장질환 데이터셋만 있습니다.{% endif %}</p>
               <a class="link" href="{{ urls.empty }}">입력 초기화</a>
               <a class="link" href="{{ urls.page }}&state=legacy">합성 데이터 데모</a>
             </div>

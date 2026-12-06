@@ -112,7 +112,7 @@ MODES: dict[str, Mode] = {
     "diabetes": Mode(
         key="diabetes", name="당뇨", title="UCI Diabetes 130-US Hospitals",
         fields=DIABETES_FIELDS, groups_spec=DIABETES_GROUPS,
-        env="VEIL_DIABETES_PIPELINE_DIR", default_dir=WEBUI_DIR / ".pipeline-data-diabetes", default_dim=64, ckks=False,
+        env="VEIL_DIABETES_PIPELINE_DIR", default_dir=WEBUI_DIR / ".pipeline-data-diabetes", default_dim=64, ckks=True,
     ),
 }
 DEFAULT = "heart"

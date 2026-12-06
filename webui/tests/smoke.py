@@ -25,7 +25,7 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import backend, heart_fields, heart_query, modes  # noqa: E402
+from app import backend, ckks_bridge, heart_fields, heart_query, modes  # noqa: E402
 from app.main import DRAFTS, STATIC_DIR, TEMPLATE_DIR, app  # noqa: E402
 
 EXAMPLE = backend.default_form()
@@ -202,6 +202,27 @@ def write_preprocessor_fixture(folder: Path, mode: modes.Mode) -> None:
     }), encoding="utf-8")
 
 
+def check_preprocessor_refresh(folder: Path) -> None:
+    """전처리 산출물을 다시 만들면 서버 재시작 없이 새 전처리기로 질의를 변환한다."""
+    print("[공통] 전처리기 갱신 반영")
+    import joblib
+
+    mode = modes.MODES["diabetes"]
+    write_preprocessor_fixture(folder, mode)
+    with patch.dict(os.environ, {"VEIL_DIABETES_PIPELINE_DIR": str(folder)}):
+        _, values, _, errors = heart_query.parse({**mode.form_values(example=True), "top_k": "5"}, mode)
+        check(not errors, "예시 입력 검증 통과")
+        before = heart_query.vectorize(values, mode)
+        path = folder / "preprocessor.joblib"
+        transformer = joblib.load(path)
+        transformer.named_transformers_["numeric"].steps[-1][1].mean_ += 100
+        joblib.dump(transformer, path)
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        after = heart_query.vectorize(values, mode)
+    check(before != after, "갱신된 preprocessor.joblib 를 다시 읽음 (이전 캐시 재사용 안 함)")
+
+
 def check_mode_search(key: str, mode: modes.Mode, dirs: dict[str, Path]) -> None:
     """데이터셋 모드별 C·D 실검색을 로컬 전처리기와 가짜 Medical-Search-API 로 확인한다."""
     print(f"[시안 {key.upper()} · {mode.key}] {mode.name} 검색 (검색 API 연결)")
@@ -329,8 +350,21 @@ def check_mode_search(key: str, mode: modes.Mode, dirs: dict[str, Path]) -> None
             check(zero.status_code == 200, "숫자 0 도 값으로 받음")
             bad_input = {**example, "age": "abc", "insulin": "Maybe", "num_medications": ""}
             bad_keys = "age,num_medications,insulin"
-            ckks = client.post(path, json={**example, "scheme": "ckks-hec3"})
-            check(ckks.status_code == 422 and "CKKS" in ckks.text, "diabetes 에 CKKS 요청 → 422 안내 (평문 대체 없음)")
+            fake_hits = [{"rank": i, "record_id": f"D{i:05d}", "score": 0.9 - i * .01} for i in range(1, 6)]
+            with patch.object(ckks_bridge, "search", return_value={
+                "hits": fake_hits, "searched": 1004, "encrypted": True,
+                "elapsed_ms": 50.0, "dataset": "Diabetes CKKS sample",
+            }) as go_search:
+                ckks = client.post(path, json={**example, "scheme": "ckks-hec3"})
+            check(ckks.status_code == 200 and "D00001" in ckks.text and "1,004" in ckks.text,
+                  "Diabetes CKKS 64D 샘플 검색 결과 표시 (Go Client는 테스트용 mock)")
+            check(go_search.call_count == 1 and go_search.call_args.kwargs.get("dataset") == "diabetes"
+                  and len(go_search.call_args.args[0]) == 64,
+                  "CKKS 요청에 Diabetes 64D 벡터/모드 전달")
+            with patch.object(ckks_bridge, "search", side_effect=ckks_bridge.BridgeError("CKKS sample not ready")):
+                failed_ckks = client.post(path, json={**example, "scheme": "ckks-hec3"})
+            check(failed_ckks.status_code == 502 and "CKKS sample not ready" in failed_ckks.text,
+                  "CKKS 실패 시 평문 자동 대체 없이 오류 반환")
 
         request_count = len(seen)
         bad = client.post(path, json=bad_input)
@@ -398,6 +432,7 @@ def main() -> int:
         for key in dict.fromkeys(keys):
             for m in modes.MODES.values():
                 check_mode_search(key, m, dirs)
+        check_preprocessor_refresh(Path(temporary_dir) / "refresh")
     print()
     if failures:
         print(f"실패 {len(failures)}건")

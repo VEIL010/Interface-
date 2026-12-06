@@ -20,6 +20,8 @@ from . import heart_query
 DEFAULT_CORE = Path(__file__).resolve().parents[2].parent / "BlindMatchCore"
 MAX_RESULTS = 10
 DIMENSIONS = {"heart": 32, "diabetes": 64}
+FULL_DIABETES_MODE = "full"  # Explicit operator opt-in; sample remains default.
+FULL_TIMEOUT_SECONDS = 300
 
 
 class BridgeError(RuntimeError):
@@ -43,6 +45,88 @@ def state_dir(dataset: str = "heart") -> Path:
         env, suffix = "VEIL_CKKS_DIABETES_STATE_DIR", "data/client/diabetes-ui-sample64"
     override = os.environ.get(env)
     return Path(override).expanduser().resolve() if override else core_dir() / suffix
+
+
+def diabetes_mode() -> str:
+    """Local operator switch; never controlled by a browser request."""
+    return os.environ.get("VEIL_CKKS_DIABETES_MODE", "sample").strip().lower()
+
+
+def full_client_path() -> Path:
+    name = "diabetes-network.exe" if os.name == "nt" else "diabetes-network"
+    return core_dir() / name
+
+
+def _full_diabetes_ready(pipeline: Path) -> tuple[bool, str]:
+    if not full_client_path().is_file():
+        return False, "BlindMatchCore/diabetes-network가 없습니다. Go 전체 검색 CLI를 빌드하세요."
+    try:
+        meta = json.loads((pipeline / "metadata.json").read_text(encoding="utf-8"))
+        records = meta.get("registered_records")
+        if meta.get("dataset") != "diabetes" or meta.get("padded_dimension") != 64:
+            return False, "Diabetes 전체 CKKS에는 64D 전처리 데이터가 필요합니다."
+        if type(records) is not int or records < 1:
+            return False, "전체 DB 등록 건수 메타데이터가 올바르지 않습니다."
+        for name in ("database_vectors.csv", "database_ids.csv"):
+            if not (pipeline / name).is_file() or (pipeline / name).stat().st_size == 0:
+                return False, f"전체 DB의 {name} 파일을 찾을 수 없습니다."
+    except (OSError, ValueError, TypeError):
+        return False, "Diabetes 전체 DB 메타데이터를 읽지 못했습니다."
+    return True, f"Diabetes 전체 CKKS {records:,}건 준비 완료 (8300 서버는 검색 시 확인)"
+
+
+def _search_full_diabetes(vector: list[float], top_k: int) -> dict:
+    pipeline = heart_query.pipeline_dir("diabetes").expanduser().resolve()
+    records_expected = json.loads((pipeline / "metadata.json").read_text(encoding="utf-8"))["registered_records"]
+    with tempfile.TemporaryDirectory(prefix="veil-full-ckks-") as tmp:
+        path = Path(tmp)
+        query_file, report_file = path / "query.csv", path / "report.json"
+        with query_file.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerow([format(float(x), ".17g") for x in vector])
+        command = [
+            str(full_client_path()), "-pipeline-dir", str(pipeline),
+            "-query-file", str(query_file), "-max-records", "0",
+            "-topk", str(top_k), "-output", str(report_file),
+        ]
+        start = time.perf_counter()
+        try:
+            completed = subprocess.run(command, cwd=str(core_dir()), capture_output=True,
+                                       text=True, timeout=FULL_TIMEOUT_SECONDS, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise BridgeError("전체 CKKS 검색 시간이 초과되었습니다. 서버(8300)와 리소스를 확인하세요.") from exc
+        except OSError as exc:
+            raise BridgeError("Diabetes 전체 CKKS 클라이언트를 실행하지 못했습니다.") from exc
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        if completed.returncode != 0:
+            # Subprocess logs can expose paths and test data; do not send to browser.
+            raise BridgeError("전체 CKKS 검색이 실패했습니다. 8300 서버 로그와 diabetes-network 출력을 확인하세요.")
+        try:
+            report = json.loads(report_file.read_text(encoding="utf-8"))
+            records, dim = report["records"], report["dimension"]
+            raw_hits = report["top_k"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise BridgeError("Diabetes 전체 CKKS 결과를 읽을 수 없습니다.") from exc
+        if (type(records) is not int or records != records_expected or dim != 64
+                or report.get("dataset") != "diabetes"
+                or type(raw_hits) is not list or len(raw_hits) != top_k):
+            raise BridgeError("전체 CKKS 결과가 DB 건수·차원·Top-K와 일치하지 않습니다.")
+        items = []
+        seen = set()
+        for rank, hit in enumerate(raw_hits, 1):
+            try:
+                item_rank, record_id, score = hit["rank"], hit["record_id"], hit["score"]
+                if (type(item_rank) is not int or item_rank != rank or
+                        not isinstance(record_id, str) or not record_id or
+                        type(score) not in (float, int) or not math.isfinite(score) or
+                        record_id in seen):
+                    raise ValueError("invalid CKKS hit")
+            except (TypeError, KeyError, ValueError) as exc:
+                raise BridgeError("전체 CKKS Top-K 데이터가 잘못되었습니다.") from exc
+            seen.add(record_id)
+            items.append({"rank": rank, "record_id": record_id, "score": float(score)})
+        return {"hits": items, "searched": records, "encrypted": True,
+                "elapsed_ms": round(elapsed_ms, 2),
+                "dataset": f"Diabetes full CKKS ({records:,} records)"}
 
 
 def diabetes_data_dir() -> Path:
@@ -104,6 +188,10 @@ def readiness(dataset: str = "heart") -> tuple[bool, str]:
     pipeline = heart_query.pipeline_dir(dataset)
     if not (pipeline / "preprocessor.joblib").is_file() or not (pipeline / "metadata.json").is_file():
         return False, f"{dataset} 전처리 산출물이 없습니다. 파이프라인 경로를 확인하세요."
+    if dataset == "diabetes" and diabetes_mode() == FULL_DIABETES_MODE:
+        return _full_diabetes_ready(pipeline)
+    if dataset == "diabetes" and diabetes_mode() != "sample":
+        return False, "VEIL_CKKS_DIABETES_MODE는 sample 또는 full이어야 합니다."
     if not client_path().is_file():
         return False, "BlindMatchCore/ckks-client가 없습니다. 먼저 go build를 실행하세요."
     session = state_dir(dataset) / "session.json"
@@ -137,6 +225,8 @@ def search(vector: list[float], top_k: int, dataset: str = "heart") -> dict:
         raise BridgeError(f"CKKS Query는 유한한 {dimension}차원 벡터여야 합니다.")
     if abs(math.sqrt(sum(float(x) ** 2 for x in vector)) - 1) > 1e-4:
         raise BridgeError("CKKS Query가 L2 정규화되지 않았습니다.")
+    if dataset == "diabetes" and diabetes_mode() == FULL_DIABETES_MODE:
+        return _search_full_diabetes(vector, top_k)
     with tempfile.TemporaryDirectory(prefix="cypercare-ckks-") as tmp:
         query_csv, result_json = Path(tmp) / "query.csv", Path(tmp) / "result.json"
         with query_csv.open("w", encoding="utf-8", newline="") as handle:
